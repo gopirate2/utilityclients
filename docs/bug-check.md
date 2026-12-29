@@ -964,3 +964,8 @@ gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
 node --check tools/mcp/minecraft-headless/audit.mjs             -> OK
 python -m py_compile dist/java-runtime.py dist/publish-release.py -> OK
 ```
+
+Follow-up: `Speed` multiplies the input scale by the raw keyboard magnitude and clamps it
+with `Math.min(1.0, inputScale * inputMag)` to mirror `Entity.getInputVector`'s
+normalise-only-above-unit-length rule (verified by javap against 26.2; regression-r18d.log,
+linux-r18c.log).

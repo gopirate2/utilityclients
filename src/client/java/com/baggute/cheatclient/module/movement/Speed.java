@@ -143,9 +143,10 @@ public class Speed extends Module {
             if (mc.player.isMovingSlowly()) {
                 inputScale *= mc.player.getAttributeValue(Attributes.SNEAKING_SPEED);
             }
-            // moveRelative consumes the raw keyboard vector, whose magnitude is inputMag;
-            // square-movement normalisation leaves ±1 keyboard vectors unchanged.
-            vanillaAccel *= inputScale * inputMag;
+            // moveRelative (Entity.getInputVector) normalises the modified vector only
+            // when its squared length exceeds 1; otherwise it keeps the magnitude
+            // inputScale * inputMag. Square-movement normalisation is a no-op for ±1 keys.
+            vanillaAccel *= Math.min(1.0, inputScale * inputMag);
         }
         double writeSpeed = Math.max(0.0, currentSpeed - vanillaAccel);
         Vec3 vel = mc.player.getDeltaMovement();
