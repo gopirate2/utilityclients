@@ -76,7 +76,9 @@ public final class AutoMine extends Module {
 
         if (!pos.equals(target)) {
             // The previous block is still being tracked by the game's mining state.
-            abort(mc);
+            // abort() has already sent stopDestroyBlock and marked the interaction,
+            // so the new block can only start on the next tick.
+            if (target != null) { abort(mc); return; }
             if (!com.baggute.cheatclient.util.Stealth.canInteract(mc)) return;
             target = pos.immutable();
             mc.gameMode.startDestroyBlock(pos, hit.getDirection());

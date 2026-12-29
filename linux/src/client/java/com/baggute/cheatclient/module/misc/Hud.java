@@ -186,6 +186,9 @@ public class Hud extends Module {
     public final void loadLayout(String data) {
         positions.clear();
         positions.putAll(parseLayout(data));
+        // Cached rectangles belong to the previous positions; the renderer writes
+        // fresh ones, and the editor must not box stale locations meanwhile.
+        bounds.clear();
     }
 
     public String saveLayout() {

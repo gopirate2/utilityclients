@@ -87,8 +87,10 @@ public final class AutoEat extends Module {
 
         if (!mc.player.isUsingItem()) {
             if (!com.baggute.cheatclient.util.Stealth.canInteract(mc)) return;
-            com.baggute.cheatclient.util.Stealth.useItem(mc, InteractionHand.MAIN_HAND);
-            com.baggute.cheatclient.util.Stealth.markInteraction();
+            var result = com.baggute.cheatclient.util.Stealth.useItem(mc, InteractionHand.MAIN_HAND);
+            // Stealth.useItem already spends the interaction budget on every
+            // non-FAIL result; a refused use must not mark or consume timing.
+            if (result == null || result == net.minecraft.world.InteractionResult.FAIL) return;
             if (mc.player.isUsingItem()) ownedUse = mc.player.getUseItem();
         }
     }

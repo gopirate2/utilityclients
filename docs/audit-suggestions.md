@@ -145,6 +145,12 @@ follow-up work remains.
 | 135 | ShieldBreaker owner tracking + RETURN retry re-arm; Reach client-only vanilla cache + direct attribute read; Triggerbot teardown sprint restore | Combat | Fixed |
 | 136 | WaterWalk deep-lift cap + multi-block surface scan + sprint reissue; Flight options guard | Movement | Fixed |
 | 137 | KeybindSetting overflow-safe fromJson; IntSetting min<=max; VersionInfo '+' handling; Stealth markInteraction FAIL check; InventoryCommands component match | Settings/Util | Fixed |
+| 138 | build.gradle: releaseZip versioned include; buildNative clears staged DLL; processResources bundles r.bin only with -Pnative | Build | Fixed |
+| 139 | swap_hook.cpp: Uninstall retains unreleased GL resources and returns false; rollback only uninitializes after full hook removal | Native | Fixed |
+| 140 | AgentLog: bounded queue + daemon writer so log() never blocks the game thread | Injector | Fixed |
+| 141 | Automation: AutoEat useItem result check; AutoPot cooldown/pitch restore; Baritone filter restore + guarded cancel; AutoMine next-tick start; Hud bounds clear; StreamProof moduleEnabled reset | Automation | Fixed |
+| 142 | GUI: ClickGui Locale.ROOT doubles, string commit on focus loss, numeric cap; Themes popup clamp + empty preset guard; PotionRecipe hit test; ProfileReview safe refresh; CustomModules fallback + paste cap | GUI | Fixed |
+| 143 | Flight: creative steady-state blocks/second corrected to 11.111 so 1.05 ceiling lever is accurate | Movement | Fixed |
 
 ## Verification
 

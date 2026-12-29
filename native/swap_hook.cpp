@@ -399,16 +399,16 @@ bool BuildGeometry() {
 void ReleaseGlObjects() {
     if (g_program && g_gl.DeleteProgram) {
         g_gl.DeleteProgram(g_program);
+        g_program = 0;
     }
     if (g_vao && g_gl.DeleteVertexArrays) {
         g_gl.DeleteVertexArrays(1, &g_vao);
+        g_vao = 0;
     }
     if (g_vbo && g_gl.DeleteBuffers) {
         g_gl.DeleteBuffers(1, &g_vbo);
+        g_vbo = 0;
     }
-    g_program = 0;
-    g_vao = 0;
-    g_vbo = 0;
 }
 
 struct GlState {
@@ -637,38 +637,64 @@ bool Install() {
     std::lock_guard<std::mutex> installLock(g_installMutex);
     if (g_installed.load()) return true;
 
+    // A previous rollback may have failed with detours still enabled. Remove
+    // those before creating new ones; their originals stay valid until then.
+    if (!g_ownedHooks.empty()) {
+        if (!RemoveOwnedHooks()) {
+            SetError("could not remove detours left by a failed install");
+            return false;
+        }
+        g_originalSwap = nullptr;
+        g_originalGlfwSwap = nullptr;
+        g_originalDeleteContext = nullptr;
+    }
+
     MH_STATUS initialized = MH_Initialize();
     if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) {
         SetError("MH_Initialize failed");
         return false;
     }
 
-    g_minHookOwned = initialized == MH_OK;
-    auto rollback = []() {
-        RemoveOwnedHooks();
-        if (g_minHookOwned) MH_Uninitialize();
-        g_minHookOwned = false;
+    // MH_ERROR_ALREADY_INITIALIZED keeps a prior ownership flag: another
+    // component may own the instance, or an earlier rollback may still own it.
+    if (initialized == MH_OK) g_minHookOwned = true;
+
+    auto rollback = []() -> bool {
+        // A detour that is still enabled keeps calling its trampoline, so do not
+        // uninitialize MinHook or clear any original pointer until every hook is
+        // gone. Failures leave that state intact for Uninstall to retry.
+        if (!RemoveOwnedHooks()) {
+            SetError("could not roll back every detour");
+            return false;
+        }
         g_originalSwap = nullptr;
+        g_originalGlfwSwap = nullptr;
+        g_originalDeleteContext = nullptr;
+        if (g_minHookOwned) {
+            if (MH_Uninitialize() != MH_OK) {
+                SetError("MH_Uninitialize failed during rollback");
+                return false;
+            }
+            g_minHookOwned = false;
+        }
+        return true;
     };
 
     g_opengl32 = GetModuleHandleW(L"opengl32.dll");
     if (!g_opengl32) {
-        SetError("opengl32.dll is not loaded");
-        rollback();
+        if (rollback()) SetError("opengl32.dll is not loaded");
         return false;
     }
 
     auto swap = GetProcAddress(g_opengl32, "wglSwapBuffers");
     if (!swap) {
-        SetError("wglSwapBuffers not found");
-        rollback();
+        if (rollback()) SetError("wglSwapBuffers not found");
         return false;
     }
 
     if (!CreateAndEnableHook(reinterpret_cast<LPVOID>(swap), reinterpret_cast<LPVOID>(&DetourSwapBuffers),
                              reinterpret_cast<LPVOID*>(&g_originalSwap))) {
-        SetError("Could not create and enable the wglSwapBuffers hook");
-        rollback();
+        if (rollback()) SetError("Could not create and enable the wglSwapBuffers hook");
         return false;
     }
 
@@ -698,41 +724,75 @@ bool Install() {
 
 bool Uninstall() {
     std::lock_guard<std::mutex> installLock(g_installMutex);
-    if (!g_installed.load()) return true;
+    const bool installed = g_installed.load();
+    // Also finish teardown left behind by a failed Install rollback.
+    if (!installed && g_ownedHooks.empty() && !g_minHookOwned) return true;
+
     g_enabled.store(false);
     if (!RemoveOwnedHooks()) {
-        // Keep g_installed set and the GL/overlay state alive so the caller can
-        // retry; the detours are still live and still draw from those resources.
+        // Keep the state alive so the caller can retry; the detours that remain
+        // enabled still call their trampolines, which stay valid.
         SetError("could not remove every detour");
         return false;
     }
-    bool ok = true;
-    if (g_minHookOwned && MH_Uninitialize() != MH_OK) ok = false;
-    g_minHookOwned = false;
-    g_installed.store(false);
     g_originalSwap = nullptr;
     g_originalGlfwSwap = nullptr;
     g_originalDeleteContext = nullptr;
+    bool ok = true;
+    if (g_minHookOwned) {
+        if (MH_Uninitialize() == MH_OK) {
+            g_minHookOwned = false;
+        } else {
+            ok = false;
+        }
+    }
+    if (!installed) {
+        if (!ok) SetError("MH_Uninitialize failed");
+        return ok;
+    }
+
     std::lock_guard<std::mutex> lock(g_glMutex);
     HGLRC previous = wglGetCurrentContext();
     HDC previousDc = wglGetCurrentDC();
-    for (auto& entry : g_resources) {
-        if (entry.first == previous) {
-            g_current = &entry.second;
+    for (auto it = g_resources.begin(); it != g_resources.end();) {
+        GlResources& entry = it->second;
+        const bool hasObjects = entry.program != 0 || entry.vao != 0 || entry.vbo != 0;
+        bool released = false;
+        if (!hasObjects) {
+            released = true;
+        } else if (it->first == previous) {
+            g_current = &entry;
             ReleaseGlObjects();
-        } else if (entry.second.dc && wglMakeCurrent(entry.second.dc, entry.first)) {
-            // Best effort: make each other overlay context current just long enough
-            // to delete its program/VAO/VBO instead of abandoning them on uninstall.
-            g_current = &entry.second;
+            g_current = nullptr;
+            released = entry.program == 0 && entry.vao == 0 && entry.vbo == 0;
+        } else if (entry.dc && wglMakeCurrent(entry.dc, it->first)) {
+            // Make each other overlay context current just long enough to delete
+            // its program/VAO/VBO instead of abandoning them on uninstall.
+            g_current = &entry;
             ReleaseGlObjects();
+            g_current = nullptr;
+            released = entry.program == 0 && entry.vao == 0 && entry.vbo == 0;
+        }
+        if (released) {
+            it = g_resources.erase(it);
+        } else {
+            ++it;
         }
     }
     if (previous) wglMakeCurrent(previousDc, previous);
     else wglMakeCurrent(nullptr, nullptr);
-    g_resources.clear();
     g_current = nullptr;
+    if (!g_resources.empty()) {
+        // Retain entries that could not be released (null DC or a failed
+        // wglMakeCurrent); g_installed stays true so the caller retries until
+        // every tracked GL object is gone.
+        SetError("could not release every overlay GL context");
+        return false;
+    }
     g_textureContext = nullptr;
     g_texture.store(0);
+    g_installed.store(false);
+    if (!ok) SetError("MH_Uninitialize failed");
     return ok;
 }
 

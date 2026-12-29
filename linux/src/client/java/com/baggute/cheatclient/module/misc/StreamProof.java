@@ -157,6 +157,7 @@ public final class StreamProof extends Module {
             // PanicHandler.fireRelease() tears the layer down for good; a tick that
             // still lands afterwards must not re-apply an exclusion or keep a stale
             // overlay fallback alive.
+            moduleEnabled = false;
             fallbackAllowed = false;
             fallbackForced = false;
             hiding = false;

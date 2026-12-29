@@ -98,6 +98,7 @@ public final class ThemesScreen extends Screen {
         return value(field);
     }
     private void preset(int index) {
+        if(presets.isEmpty())return;
         if(!commit())return;index=Math.floorMod(index,presets.size());Appearance sample=new Appearance();sample.palette.set(presets.get(index));
         var p=draft.palette();sample.style.set(p.style());sample.opacity.set(p.opacity());sample.radius.set(p.radius());sample.borderWidth.set(p.borderWidth());sample.hover.set(p.hover());
         sample.controlRadius.set(p.details().controlRadius());sample.controlBorderWidth.set(p.details().controlBorderWidth());sample.backdrop.set(p.details().backdrop());sample.accentMotion.set(p.details().accentMotion());sample.textShadow.set(p.details().textShadow());
@@ -247,7 +248,7 @@ public final class ThemesScreen extends Screen {
         }
         if(library.isEmpty())label(g,"Save a theme to add it here.",l.right(),start+5,DIM,l.rw());
     }
-    private int presetTop(Layout l){int rows=(presets.size()+1)/2;return Math.max(64,Math.min(l.wide()?64:90,l.bottom()-rows*18));}
+    private int presetTop(Layout l){int rows=(presets.size()+1)/2;return Math.min(l.wide()?64:90,l.bottom()-rows*18);}
     private void drawPresets(GuiGraphicsExtractor g,Layout l,int mx,int my){
         int top=presetTop(l),cw=l.ew()/2,rows=(presets.size()+1)/2;Ui.roundedFill(g,l.x(),top,l.ew(),rows*18,4,PANEL);Ui.roundedOutline(g,l.x(),top,l.ew(),rows*18,4,1,LINE);
         for(int i=0;i<presets.size();i++){int xx=l.x()+(i%2)*cw,yy=top+(i/2)*18;if(inside(mx,my,xx,yy,cw,18))g.fill(xx+2,yy+1,xx+cw-2,yy+17,0xFF2A3B4B);label(g,presets.get(i),xx+6,yy+5,i==preset?ACCENT:FG,cw-12);}
@@ -306,7 +307,7 @@ public final class ThemesScreen extends Screen {
             else{int tw=Math.min(66,(l.ew()-48)/3);group=Math.min(2,(int)((mx-l.x())/tw));editing=-1;colorKey=null;}return true;
         }
         if(editor&&inside(mx,my,l.x(),l.top(),l.ew(),Math.max(0,l.bottom()-l.top()))){
-            int index=(int)((my-l.top())/ROW)+scrolls[group];if(index>=fields().length)return true;Field field=fields()[index];
+            int index=(int)((my-l.top())/ROW)+scrolls[group];if(index>=fields().length||index>=scrolls[group]+visible(l))return true;Field field=fields()[index];
             if(field.kind()==Kind.CHOICE){if(commit())change(field,new JsonPrimitive(STYLES.get(Math.floorMod(STYLES.indexOf(draft.palette().style())+(event.button()==1?-1:1),STYLES.size()))),true);}
             else if(field.kind()==Kind.TOGGLE){if(commit())change(field,new JsonPrimitive(!Boolean.parseBoolean(value(field))),true);}
             else if(field.kind()==Kind.COLOR&&mx>=l.x()+l.ew()-27)openPicker(field,l);

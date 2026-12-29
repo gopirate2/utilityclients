@@ -29,7 +29,15 @@ public final class ProfileReviewScreen extends Screen {
     public ProfileReviewScreen(Screen parent, String source, JsonObject payload) {
         super(Component.literal("Profile comparison"));
         this.parent = parent; this.source = source; this.payload = payload.deepCopy();
-        this.changes = currentChanges();
+        List<ProfileComparison.Change> initial;
+        try { initial = currentChanges(); }
+        catch (Exception problem) { initial = List.of(); notice = failureNotice(problem); }
+        this.changes = initial;
+    }
+
+    private static String failureNotice(Exception problem) {
+        String detail = problem.getMessage();
+        return detail == null || detail.isBlank() ? "Comparison unavailable. Current settings could not be read." : "Comparison unavailable: " + detail;
     }
 
     private List<ProfileComparison.Change> currentChanges() {
@@ -103,7 +111,9 @@ public final class ProfileReviewScreen extends Screen {
                 for (var change : changes) report.append(detail(change)).append("\n\n");
                 notice = ShareCode.copyToClipboard(report.toString()) ? "Full comparison copied." : "Clipboard unavailable.";
             } else if (effectiveChanges() > 0) {
-                List<ProfileComparison.Change> refreshed = currentChanges();
+                List<ProfileComparison.Change> refreshed;
+                try { refreshed = currentChanges(); }
+                catch (Exception problem) { notice = failureNotice(problem); return true; }
                 if (!refreshed.equals(changes)) {
                     changes = refreshed; scroll = 0; notice = "Current settings changed. Review the refreshed comparison and Apply again.";
                 } else if (ShareCode.applyPrepared(payload)) {

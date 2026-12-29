@@ -40,6 +40,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -109,6 +110,9 @@ public class ClickGuiScreen extends Screen {
 
     /** Longest accepted friend or kit name, so a held key cannot grow a string forever. */
     private static final int MAX_INPUT = 48;
+
+    /** Longest inline numeric edit (digits, sign, decimal point) the GUI will hold. */
+    private static final int MAX_NUMERIC_INPUT = 32;
 
     // ---- centre column modes ----
 
@@ -1511,7 +1515,7 @@ public class ClickGuiScreen extends Screen {
         }
 
         if (s instanceof DoubleSetting ds) {
-            String value = isInput ? numericInputValue + "_" : String.format("%.2f", ds.get());
+            String value = isInput ? numericInputValue + "_" : String.format(Locale.ROOT, "%.2f", ds.get());
             UiRenderer.textRight(g, this.font, value, rightEdge, rowY + 4,
                     isInput ? UiRenderer.ACCENT : UiRenderer.TEXT);
             double range = ds.getMax() - ds.getMin();
@@ -2046,9 +2050,23 @@ public class ClickGuiScreen extends Screen {
      * pinned over the settings of a module it did not belong to.
      */
     private void clearInputFocus() {
+        commitStringInput();
         textInputMode = 0; searchFocused = false; listSearchFocused = false;
         listeningKeybind = null; numericInputTarget = null; stringInputTarget = null;
         stringInputValue = numericInputValue = "";
+    }
+
+    /**
+     * Commits an active string edit. Enter calls this directly; clearInputFocus
+     * calls it first so clicking another setting or module saves the typed value
+     * instead of silently dropping it. Null target makes repeat calls no-ops.
+     */
+    private void commitStringInput() {
+        if (stringInputTarget == null) return;
+        stringInputTarget.set(stringInputValue);
+        if (selectedModule != null) selectedModule.onConfigLoaded();
+        stringInputTarget = null; stringInputValue = "";
+        UtilityClient.saveConfig();
     }
 
     private void selectModule(Module module) {
@@ -2453,7 +2471,7 @@ public class ClickGuiScreen extends Screen {
                 if (mouseDownSetting instanceof IntSetting is) {
                     numericInputValue = String.valueOf(is.get());
                 } else if (mouseDownSetting instanceof DoubleSetting ds) {
-                    numericInputValue = String.format("%.2f", ds.get());
+                    numericInputValue = String.format(Locale.ROOT, "%.2f", ds.get());
                 }
             }
             mouseDownSetting = null;
@@ -2506,10 +2524,7 @@ public class ClickGuiScreen extends Screen {
         if (stringInputTarget != null) {
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) { stringInputTarget = null; stringInputValue = ""; return true; }
             if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
-                stringInputTarget.set(stringInputValue);
-                if (selectedModule != null) selectedModule.onConfigLoaded();
-                stringInputTarget = null; stringInputValue = "";
-                UtilityClient.saveConfig();
+                commitStringInput();
                 return true;
             }
             if (keyCode == GLFW.GLFW_KEY_BACKSPACE) {
@@ -2581,23 +2596,29 @@ public class ClickGuiScreen extends Screen {
                 }
                 return true;
             }
-            if (keyCode >= GLFW.GLFW_KEY_0 && keyCode <= GLFW.GLFW_KEY_9) {
+            if (keyCode >= GLFW.GLFW_KEY_0 && keyCode <= GLFW.GLFW_KEY_9
+                    && numericInputValue.length() < MAX_NUMERIC_INPUT) {
                 numericInputValue += (char) ('0' + (keyCode - GLFW.GLFW_KEY_0));
                 return true;
             }
-            if (keyCode >= GLFW.GLFW_KEY_KP_0 && keyCode <= GLFW.GLFW_KEY_KP_9) {
+            if (keyCode >= GLFW.GLFW_KEY_KP_0 && keyCode <= GLFW.GLFW_KEY_KP_9
+                    && numericInputValue.length() < MAX_NUMERIC_INPUT) {
                 numericInputValue += (char) ('0' + (keyCode - GLFW.GLFW_KEY_KP_0));
                 return true;
             }
             if ((keyCode == GLFW.GLFW_KEY_PERIOD || keyCode == GLFW.GLFW_KEY_KP_DECIMAL)
-                    && !numericInputValue.contains(".")) {
+                    && !numericInputValue.contains(".")
+                    && numericInputValue.length() < MAX_NUMERIC_INPUT) {
                 if (numericInputValue.isEmpty()) numericInputValue = "0";
                 numericInputValue += ".";
                 return true;
             }
             if (keyCode == GLFW.GLFW_KEY_MINUS) {
-                numericInputValue = numericInputValue.startsWith("-")
-                        ? numericInputValue.substring(1) : "-" + numericInputValue;
+                if (numericInputValue.startsWith("-")) {
+                    numericInputValue = numericInputValue.substring(1);
+                } else if (numericInputValue.length() < MAX_NUMERIC_INPUT) {
+                    numericInputValue = "-" + numericInputValue;
+                }
                 return true;
             }
             return true;

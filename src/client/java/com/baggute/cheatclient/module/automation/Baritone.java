@@ -16,7 +16,13 @@ public final class Baritone extends Module {
     private final BoolSetting sendChatFeedback = new BoolSetting("sendChatFeedback", "Send Chat Feedback: include Baritone's automatic logger messages", false);
     private static java.util.function.Consumer<net.minecraft.network.chat.Component> underlyingLogger;
     private static final java.util.function.Consumer<net.minecraft.network.chat.Component> FILTERED_LOGGER = message -> {
-        if (com.baggute.cheatclient.util.FeedbackPolicy.enabled("Baritone") && underlyingLogger != null) underlyingLogger.accept(message);
+        var sink = underlyingLogger;
+        if (sink == null) return;
+        // A disabled module is not filtering anything: chat-invoked Baritone
+        // commands must still reach the real logger while the wrapper is installed.
+        var module = UtilityClient.moduleManager == null ? null : UtilityClient.moduleManager.getByName("Baritone");
+        if (module == null || !module.isEnabled()
+                || com.baggute.cheatclient.util.FeedbackPolicy.enabled("Baritone")) sink.accept(message);
     };
     private boolean running;
     public Baritone() {
@@ -62,11 +68,28 @@ public final class Baritone extends Module {
             UtilityClient.LOGGER.warn("Could not configure Baritone chat feedback", failure);
         }
     }
-    @Override public void onConfigLoaded() { installChatFilter(); }
+    @Override public void onConfigLoaded() { if (isEnabled()) installChatFilter(); }
     @Override protected void onDisable() {
-        if (!running) return;
-        running = false;
-        BaritoneAPI.getProvider().getPrimaryBaritone().getPathingBehavior().cancelEverything();
+        if (running) {
+            running = false;
+            try {
+                BaritoneAPI.getProvider().getPrimaryBaritone().getPathingBehavior().cancelEverything();
+            } catch (RuntimeException | LinkageError failure) {
+                UtilityClient.LOGGER.warn("Could not cancel Baritone pathing on disable", failure);
+            }
+        }
+        restoreChatFilter();
+    }
+    /** Hands the logger back to Baritone's own sink while the module is off. */
+    private static void restoreChatFilter() {
+        if (!FabricLoader.getInstance().isModLoaded("baritone")) return;
+        try {
+            var settings = BaritoneAPI.getSettings();
+            if (settings.logger.value == FILTERED_LOGGER && underlyingLogger != null)
+                settings.logger.value = underlyingLogger;
+        } catch (RuntimeException | LinkageError failure) {
+            UtilityClient.LOGGER.warn("Could not restore Baritone chat logger", failure);
+        }
     }
     /** Cache packer/saver tasks run forever upstream; stop them only on game exit. */
     public static void shutdownWorkers() {

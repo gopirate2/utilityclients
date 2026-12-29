@@ -59,6 +59,9 @@ public final class AutoPot extends Module {
     private int potionSlot = -1;
     private int phaseTicks;
     private int cooldown;
+    /** View pitch captured before SELECT; the aim phase lowers it for the throw. */
+    private float savedPitch;
+    private boolean pitchCaptured;
 
     public AutoPot() {
         super("AutoPot", "Splashes a hotbar instant health potion on yourself when health is low.",
@@ -72,7 +75,13 @@ public final class AutoPot extends Module {
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
         if (owner != null && mc.player != owner) { abort(mc); cooldown = 0; return; }
-        if (mc.player == null || mc.level == null || mc.gameMode == null || mc.gui.screen() != null || mc.isPaused()) {
+        if (mc.player == null || mc.level == null) {
+            // Logout or world change: never carry a pending cooldown into the next world.
+            abort(mc);
+            cooldown = 0;
+            return;
+        }
+        if (mc.gameMode == null || mc.gui.screen() != null || mc.isPaused()) {
             abort(mc);
             return;
         }
@@ -102,6 +111,8 @@ public final class AutoPot extends Module {
         if (Stealth.swapBlocked() || Stealth.attackedThisTick()) return;
         owner = mc.player;
         oldSlot = mc.player.getInventory().getSelectedSlot();
+        savedPitch = mc.player.getXRot();
+        pitchCaptured = true;
         potionSlot = slot;
         // Selection begins on the next tick.
         enter(Phase.SELECT);
@@ -157,6 +168,8 @@ public final class AutoPot extends Module {
 
     /** Tick 4: back to the slot that was held, once the throw is on the wire. */
     private void tickReturn(Minecraft mc) {
+        if (Stealth.rotatedThisTick() || Stealth.swappedThisTick()) return;
+        restorePitch(mc);
         if (oldSlot < 0 || !Stealth.swapSlot(mc, oldSlot)) return;
         oldSlot = -1;
         potionSlot = -1;
@@ -177,11 +190,19 @@ public final class AutoPot extends Module {
         if (oldSlot >= 0 && potionSlot >= 0 && potionSlot != oldSlot && mc.player == owner
                 && owner != null && owner.getInventory().getSelectedSlot() == potionSlot)
             Stealth.restoreSlot(mc, oldSlot);
+        restorePitch(mc);
         owner = null;
         oldSlot = -1;
         phase = Phase.IDLE;
         phaseTicks = 0;
         potionSlot = -1;
+    }
+
+    /** Puts the saved view pitch back; the camera was only lowered for the throw. */
+    private void restorePitch(Minecraft mc) {
+        if (!pitchCaptured) return;
+        pitchCaptured = false;
+        if (mc != null && mc.player != null && mc.player == owner) mc.player.setXRot(savedPitch);
     }
 
     @Override

@@ -12,7 +12,10 @@ public class Flight extends Module {
 
     /** Vanilla abilities.flyingSpeed and the speed it actually produces. */
     private static final double VANILLA_FLYING_SPEED = 0.05;
-    private static final double VANILLA_FLY_BLOCKS_PER_SECOND = 10.9;
+    // Steady state of vanilla creative flight: 0.05 b/t with 0.91 horizontal drag,
+    // v = a / (1 - f) = 0.05 / 0.09 = 0.5556 b/t = 11.111 b/s (10.9 was 2% low, which
+    // let the 1.05 ceiling lever land 1.9% above the intended rate).
+    private static final double VANILLA_FLY_BLOCKS_PER_SECOND = 11.111;
 
     /**
      * Ceiling on the flight rate: vanilla flight plus five percent.

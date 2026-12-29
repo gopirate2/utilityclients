@@ -773,3 +773,56 @@ Accepted residual (not changed): `StealthNative.ensureLoaded` resetting `attempt
 by itself retry native load because `ScreenBypass.init()` is one-shot; `ClientErrors` uses
 insertion-order eviction so a very large set of distinct failures could re-log. Both are
 rate-limited/observability only and do not leak or corrupt state.
+
+## 17. Round-23 audit (packaging, native, automation, GUI, logging)
+
+### Build / native
+- `build.gradle`: `releaseZip` includes only `cheatclient-${project.version}.jar` (multiple
+  versioned jars in `build/libs` no longer collide under the same archive name). `buildNative`
+  deletes a previously staged `ucstealth.dll` in `doFirst`, and `processResources` bundles
+  `assets/x/r.bin` only when `-Pnative` is requested, so a stale local staging file cannot
+  silently ship. (The shipped jar no longer contains the stale Nov 13 DLL.)
+- `native/swap_hook.cpp`: `Uninstall` keeps GL resource entries whose `ReleaseGlObjects`
+  could not run (null DC / failed `wglMakeCurrent`) and returns false with `g_installed`
+  still set for a retry; `rollback()` returns bool and only uninitializes MinHook / clears
+  trampolines after a complete `RemoveOwnedHooks` success. Source-only change (no C++
+  toolchain in this workspace; prebuilt DLL unchanged).
+- `injector/src/hooks/.../AgentLog.java`: `log()` now only formats and offers to a bounded
+  queue (1024, drop-on-full); one daemon writer drains it, so a stalled log reader can never
+  block the game thread. Reconnect backoff, checkError disconnect and endpoint-change
+  handling preserved; compiles standalone with `javac -Xlint:all`.
+
+### Automation / misc
+- `AutoEat`: checks the `Stealth.useItem` result and returns on `FAIL`/null instead of
+  unconditionally marking interaction.
+- `AutoPot`: resets cooldown when the player/level is null; captures the pre-aim pitch and
+  restores it in `tickReturn`/`abort` under the same rotation gate as the throw.
+- `Baritone`: restores the underlying logger on disable, passes messages through while the
+  module is off, and guards `cancelEverything()` against `RuntimeException | LinkageError`.
+- `AutoMine`: after aborting a target for a block switch it returns and lets the next tick
+  start the new block (no same-tick `canInteract` self-block).
+- `Hud.loadLayout` clears stale bounds; `StreamProof` clears `moduleEnabled` on the
+  unloaded/released early return.
+
+### GUI
+- `ClickGuiScreen`: double formatting uses `Locale.ROOT`; string edit values commit when
+  focus moves to another setting/module (Enter delegates to the same commit, Escape still
+  cancels); numeric entry capped at 32 characters.
+- `ThemesScreen`: preset popup top is clamped so the popup never exceeds the footer; empty
+  preset list guard prevents `floorMod(..., 0)`.
+- `PotionRecipeScreen`: click hit-test matches the drawn cell (hidden rows and the gutter
+  rejected). `ProfileReviewScreen`: constructor and APPLY refresh are exception-safe with a
+  notice. `CustomModulesScreen`: null-safe error fallback and 4096-char clipboard cap.
+- `Flight`: `VANILLA_FLY_BLOCKS_PER_SECOND` corrected from 10.9 to the true creative steady
+  state 0.05/0.09 = 11.111, so the 1.05 ceiling lever lands just above vanilla rather than
+  1.9% beyond the ceiling.
+
+Verification after round 23:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r17e.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r17b.log)
+```

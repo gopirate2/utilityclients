@@ -116,11 +116,13 @@ public final class PotionRecipeScreen extends Screen {
     private int catalogueRowHeight() { return Math.min(16,Math.max(10,(height-70)/12)); }
     @Override public boolean mouseClicked(MouseButtonEvent event,boolean doubled) {
         if(recipe==null&&event.button()==0) {
-            int x=Math.max(12,(width-440)/2),w=Math.min(440,width-x-12);
-            int col=(int)((event.x()-x)/(w/2)),row=(int)((event.y()-52)/catalogueRowHeight());
-            if(event.x()>=x&&event.x()<x+w&&event.y()>=52&&row>=0&&row<12&&col>=0&&col<2) {
-                int index=col*12+row;
-                if(index<POTIONS.size()){Minecraft.getInstance().gui.setScreen(new PotionRecipeScreen(recipe(POTIONS.get(index)),false,false));return true;}
+            int x=Math.max(12,(width-440)/2),w=Math.min(440,width-x-12),rh=catalogueRowHeight();
+            for(int i=0;i<POTIONS.size();i++) {
+                int column=i/12,row=i%12,left=x+column*w/2,top=52+row*rh;
+                if(top+rh-2>=height-16)continue;
+                if(event.x()>=left&&event.x()<left+w/2-4&&event.y()>=top&&event.y()<top+rh-2) {
+                    Minecraft.getInstance().gui.setScreen(new PotionRecipeScreen(recipe(POTIONS.get(i)),false,false));return true;
+                }
             }
         }
         return super.mouseClicked(event,doubled);

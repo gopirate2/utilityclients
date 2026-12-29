@@ -101,6 +101,9 @@ tasks.register('buildNative', Exec) {
 
 	doFirst {
 		staged.mkdirs()
+		// Never bundle a DLL left over from an earlier build when a fresh native
+		// build is requested: the staged file must come from this run only.
+		new File(staged, 'ucstealth.dll').delete()
 	}
 
 	if (portableNative) {
@@ -130,11 +133,15 @@ processResources {
 	dependsOn tasks.named('buildNative')
 
 	// The resource name is neutral on purpose: a jar listing should not advertise
-	// what the payload does. StealthNative holds the encrypted path.
-	from(nativeStaging) {
-		include 'ucstealth.dll'
-		into 'assets/x'
-		rename { 'r.bin' }
+	// what the payload does. StealthNative holds the encrypted path. Only bundle
+	// when the native build was actually requested this run; otherwise a stale
+	// file in build/native would silently ship in the jar.
+	if (nativeRequested) {
+		from(nativeStaging) {
+			include 'ucstealth.dll'
+			into 'assets/x'
+			rename { 'r.bin' }
+		}
 	}
 }
 
@@ -237,7 +244,7 @@ tasks.register('releaseZip', Zip) {
 	destinationDirectory = layout.buildDirectory.dir('release')
 
 	from(layout.buildDirectory.dir('libs')) {
-		include 'cheatclient-*.jar'
+		include "cheatclient-${project.version}.jar"
 		exclude '*-sources.jar', '*-dev.jar'
 		rename { 'cheatclient.jar' }
 	}

@@ -54,7 +54,7 @@ public final class CustomModulesScreen extends Screen {
                     case 4 -> { UtilityClient.moduleManager.reloadCustomModules();message="Scanned module JARs. Results are shown below."; }
                     default -> { }
                 }
-            } catch(Exception error) { message=error.getMessage(); }
+            } catch(Exception error) { message=error.getMessage()==null?"Operation failed.":error.getMessage(); }
             return true;
         }
         return super.mouseClicked(event,doubled);
@@ -62,11 +62,11 @@ public final class CustomModulesScreen extends Screen {
     @Override public boolean keyPressed(KeyEvent event) {
         int key=event.key();
         if(key==org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE){onClose();return true;}
-        if(key==org.lwjgl.glfw.GLFW.GLFW_KEY_V&&(event.modifiers()&org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL)!=0) {path=Minecraft.getInstance().keyboardHandler.getClipboard().trim();return true;}
+        if(key==org.lwjgl.glfw.GLFW.GLFW_KEY_V&&(event.modifiers()&org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL)!=0) {String pasted=Minecraft.getInstance().keyboardHandler.getClipboard().trim();if(pasted.length()>4096)pasted=pasted.substring(0,4096);path=pasted;return true;}
         if(key==org.lwjgl.glfw.GLFW.GLFW_KEY_BACKSPACE&&!path.isEmpty()) {path=path.substring(0,path.offsetByCodePoints(path.length(),-1));return true;}
         if(key==org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER) {
             try { CustomModules.importJar(Path.of(path.trim().replaceAll("^\"|\"$","")));UtilityClient.moduleManager.reloadCustomModules();UtilityClient.saveConfig();message="JAR imported. Check the load report below for its module name or errors."; }
-            catch(Exception error){message=error.getMessage();} return true;
+            catch(Exception error){message=error.getMessage()==null?"Operation failed.":error.getMessage();} return true;
         }
         return super.keyPressed(event);
     }
