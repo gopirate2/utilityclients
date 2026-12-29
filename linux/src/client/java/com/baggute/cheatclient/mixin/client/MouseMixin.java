@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class MouseMixin {
     @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(method="turnPlayer",at=@At(value="INVOKE",target="Lnet/minecraft/client/OptionInstance;get()Ljava/lang/Object;"))
     private Object utilityclient$zoomSensitivity(net.minecraft.client.OptionInstance<?> option,com.llamalad7.mixinextras.injector.wrapoperation.Operation<Object> original){
-        return com.baggute.cheatclient.GameplayHooks.lightmapOption(option);
+        return com.baggute.cheatclient.GameplayHooks.lightmapOption(option, original.call(option));
     }
     @Inject(method = "onScroll", at = @At("HEAD"), cancellable = true)
     private void utilityclient$zoomScroll(long window, double xOffset, double yOffset, CallbackInfo ci) {

@@ -8,6 +8,8 @@ import com.baggute.cheatclient.settings.IntSetting;
 import com.baggute.cheatclient.util.InventoryUtils;
 import com.baggute.cheatclient.util.Stealth;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
@@ -70,6 +72,8 @@ public class InvManager extends Module {
     private final IntSetting delayTicks;
 
     private int cooldown;
+    private LocalPlayer owner;
+    private ClientLevel ownerLevel;
 
     public InvManager() {
         super("InvManager", "Drops junk items and sorts the inventory into a fixed hotbar layout.",
@@ -90,11 +94,23 @@ public class InvManager extends Module {
     }
 
     @Override
+    protected void onDisable() {
+        cooldown = 0;
+        owner = null;
+        ownerLevel = null;
+    }
+
+    @Override
     public void onTick() {
         if (!autoDrop.get() && !autoSort.get()) return;
 
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.gameMode == null) return;
+        if (owner != mc.player || ownerLevel != mc.level) {
+            owner = mc.player;
+            ownerLevel = mc.level;
+            cooldown = 0;
+        }
         // A chest, a crafting table or the creative screen owns the menu; moving
         // items then would fight whatever the player is doing.
         if (mc.player.containerMenu != mc.player.inventoryMenu) return;

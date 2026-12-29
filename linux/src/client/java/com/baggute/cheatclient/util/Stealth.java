@@ -155,7 +155,10 @@ public final class Stealth {
             // restores (A restored 0->1, then B swapped 1->2) walk back to the original
             // slot 0; a FIFO would drop A when B's swap changed the expected selection.
             int[] pending = restoreQueue.peekLast();
-            if (current.getInventory().getSelectedSlot() != pending[1]) {
+            if (current.isUsingItem()) {
+                // A use is still active: swapping now would cancel it. Wait and keep
+                // the entry; only the selection check may drop it.
+            } else if (current.getInventory().getSelectedSlot() != pending[1]) {
                 // The player (or another module) changed the selection: what this entry
                 // expected is gone, so drop it rather than fighting over the hotbar.
                 restoreQueue.pollLast();
@@ -646,14 +649,15 @@ public final class Stealth {
     /** Lifecycle cleanup retries on the next tick without bypassing arbitration. */
     public static void restoreSlot(Minecraft mc, int slot) {
         if (mc == null || mc.player == null || slot < 0 || slot > 8) return;
-        if (!swapSlot(mc, slot)) {
-            int expected = mc.player.getInventory().getSelectedSlot();
-            // Re-queue at the tail: the newest request must be the first unwound by
-            // the LIFO drain, even when it refreshes an entry already in the queue.
-            restoreQueue.removeIf(pending -> pending[0] == slot);
-            if (restoreQueue.size() >= 16) restoreQueue.poll();
-            restoreQueue.add(new int[]{slot, expected});
-        }
+        // Never swap while an item is in use: swapping cancels the use. Queue the
+        // restore and let beginTick send it once the use has finished.
+        if (!mc.player.isUsingItem() && swapSlot(mc, slot)) return;
+        int expected = mc.player.getInventory().getSelectedSlot();
+        // Re-queue at the tail: the newest request must be the first unwound by
+        // the LIFO drain, even when it refreshes an entry already in the queue.
+        restoreQueue.removeIf(pending -> pending[0] == slot);
+        if (restoreQueue.size() >= 16) restoreQueue.poll();
+        restoreQueue.add(new int[]{slot, expected});
     }
 
     public static boolean canRotate(Minecraft mc) {

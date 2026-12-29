@@ -62,6 +62,7 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -288,6 +289,8 @@ final class InjectorFrame extends JFrame {
      * file, and neither reaches the other.
      */
     private final HideToggle hideCapture = new HideToggle();
+    private volatile Pointer captureHandle;
+    private final Map<String, String> pathWarnings = new LinkedHashMap<>();
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "injector-worker");
@@ -372,6 +375,11 @@ final class InjectorFrame extends JFrame {
 
         addWindowListener(new WindowAdapter() {
             @Override
+            public void windowClosing(WindowEvent event) {
+                releaseCapture();
+            }
+
+            @Override
             public void windowOpened(WindowEvent event) {
                 // The peer is created by setVisible, so this is the first moment a
                 // handle exists. Applying here means the frame is out of the capture
@@ -382,6 +390,7 @@ final class InjectorFrame extends JFrame {
 
             @Override
             public void windowClosed(WindowEvent event) {
+                releaseCapture();
                 savePrefs();
                 if (autoRefresh != null) autoRefresh.stop();
                 if (logServer != null) logServer.close();
@@ -443,7 +452,7 @@ final class InjectorFrame extends JFrame {
                 JPanel.WHEN_IN_FOCUSED_WINDOW);
         getRootPane().registerKeyboardAction((ActionEvent event) -> refreshTargets(),
                 KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0), JPanel.WHEN_IN_FOCUSED_WINDOW);
-        getRootPane().registerKeyboardAction((ActionEvent event) -> dispose(),
+        getRootPane().registerKeyboardAction((ActionEvent event) -> closeWindow(),
                 KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JPanel.WHEN_IN_FOCUSED_WINDOW);
     }
 
@@ -511,7 +520,7 @@ final class InjectorFrame extends JFrame {
         group.setOpaque(false);
         group.add(windowButton(Glyph.MINIMISE, () -> setState(JFrame.ICONIFIED)));
         group.add(windowButton(Glyph.MAXIMISE, () -> windowChrome.toggleMaximized()));
-        group.add(windowButton(Glyph.CLOSE, this::dispose));
+        group.add(windowButton(Glyph.CLOSE, this::closeWindow));
         return group;
     }
 
@@ -547,6 +556,7 @@ final class InjectorFrame extends JFrame {
         } else {
             applied = hwnd != null && CaptureHider.applyTo(hwnd);
         }
+        captureHandle = hidden && applied ? hwnd : null;
 
         boolean saved = CaptureConfig.save(hidden);
         if (!hidden) {
@@ -582,6 +592,7 @@ final class InjectorFrame extends JFrame {
             return;
         }
         if (CaptureHider.applyTo(hwnd)) {
+            captureHandle = hwnd;
             append("[Injector] Injector window hidden from screen capture.");
             status.setText("capture exclusion on");
         } else {
@@ -590,6 +601,20 @@ final class InjectorFrame extends JFrame {
             append("[!] capture exclusion refused: " + CaptureHider.lastError());
             status.setText("capture exclusion failed");
         }
+    }
+
+    /** Releases this window's capture handle and stops the sweep before teardown. */
+    private void releaseCapture() {
+        Pointer hwnd = captureHandle;
+        captureHandle = null;
+        if (hwnd != null) CaptureHider.releaseFrom(hwnd);
+        CaptureHider.setEnabled(false);
+    }
+
+    /** Closes the window with capture exclusion already released. */
+    private void closeWindow() {
+        releaseCapture();
+        dispose();
     }
 
     private JComponent body() {
@@ -1061,15 +1086,25 @@ final class InjectorFrame extends JFrame {
         // on the EDT or the window freezes while a game answers. One probe returns
         // everything the panel prints, so the target sees a single attach.
         worker.submit(() -> {
-            ProcessInfo.Snapshot snapshot = ProcessInfo.snapshot(target);
-            SwingUtilities.invokeLater(() -> {
-                if (token != selectionToken) return;
-                clientVersionValue.setValue(ProcessInfo.UNKNOWN.equals(snapshot.version())
-                        ? ProcessInfo.UNKNOWN : "Minecraft " + snapshot.version());
-                jvmValue.setValue(snapshot.jvm());
-                heapValue.setValue(snapshot.heap());
-                gameDirValue.setValue(snapshot.gameDir());
-            });
+            try {
+                ProcessInfo.Snapshot snapshot = ProcessInfo.snapshot(target);
+                SwingUtilities.invokeLater(() -> {
+                    if (token != selectionToken) return;
+                    clientVersionValue.setValue(ProcessInfo.UNKNOWN.equals(snapshot.version())
+                            ? ProcessInfo.UNKNOWN : "Minecraft " + snapshot.version());
+                    jvmValue.setValue(snapshot.jvm());
+                    heapValue.setValue(snapshot.heap());
+                    gameDirValue.setValue(snapshot.gameDir());
+                });
+            } catch (Throwable failure) {
+                String message = JvmScanner.describe(failure);
+                SwingUtilities.invokeLater(() -> {
+                    if (token != selectionToken) return;
+                    jvmValue.setValue(ProcessInfo.UNKNOWN);
+                    heapValue.setValue(ProcessInfo.UNKNOWN);
+                    append("[!] process snapshot failed: " + message);
+                });
+            }
         });
 
         unload.setEnabled(!busy.get());
@@ -1121,9 +1156,15 @@ final class InjectorFrame extends JFrame {
 
     private void attachTarget(JvmScanner.Target target, AutoInjectController.Candidate automatic) {
         if (busy.get()) return;
-        if (target == null) return;
+        if (target == null) {
+            operation.finish(false, "No process selected; pick a target first");
+            return;
+        }
         if (automatic != null && (!target.isAutoInjectable() || !automatic.stillRunning())) {
-            append("[!] Auto Inject target exited or changed before attachment"); return;
+            String reason = "Auto Inject target exited or changed before attachment";
+            append("[!] " + reason);
+            operation.finish(false, reason);
+            return;
         }
 
         if (!target.isMinecraft()) {
@@ -1136,7 +1177,9 @@ final class InjectorFrame extends JFrame {
 
         Path jar = AgentAttacher.selfJar();
         if (jar == null) {
-            append("[!] run the packaged jar, not a classes directory");
+            String reason = "run the packaged jar, not a classes directory";
+            append("[!] " + reason);
+            operation.finish(false, reason);
             return;
         }
 
@@ -1152,11 +1195,25 @@ final class InjectorFrame extends JFrame {
         settings.put("openGui", Boolean.toString(openGui.isSelected()));
 
         String client = jarField.getText().trim();
-        if (automatic != null && client.isEmpty()) { append("[!] Auto Inject needs a client JAR; select it in RUNNING GAME"); return; }
+        Path staleCandidate = null;
+        if (automatic != null && client.isEmpty()) {
+            String reason = "Auto Inject needs a client JAR; select it in RUNNING GAME";
+            append("[!] " + reason);
+            operation.finish(false, reason);
+            return;
+        }
         if (!client.isEmpty()) {
-            Path jarPath = Path.of(client);
+            Path jarPath = parsePath(client);
+            if (jarPath == null) {
+                String reason = "Invalid client jar path: " + client;
+                append("[!] " + reason);
+                operation.finish(false, reason);
+                return;
+            }
             if (!Files.isRegularFile(jarPath)) {
-                append("[!] no client jar at " + client);
+                String reason = "No client jar at " + client;
+                append("[!] " + reason);
+                operation.finish(false, reason);
                 return;
             }
             // Never hand the agent a jar the repo button has already replaced.
@@ -1167,7 +1224,7 @@ final class InjectorFrame extends JFrame {
                 jarPath = newest;
                 jarField.setText(newest.toString());
             }
-            warnIfStale(jarPath, ClientJar.describe(jarPath));
+            staleCandidate = jarPath;
 
             // Name the build before it goes in: filenames and mod versions are
             // identical across releases, so the digest is the only honest label.
@@ -1179,7 +1236,9 @@ final class InjectorFrame extends JFrame {
             try {
                 settings.put("hooks", HookSpec.parse(hooks).display());
             } catch (IllegalArgumentException malformed) {
-                append("[!] bad hook: " + malformed.getMessage());
+                String reason = "Bad hook: " + malformed.getMessage();
+                append("[!] " + reason);
+                operation.finish(false, reason);
                 return;
             }
         }
@@ -1193,14 +1252,29 @@ final class InjectorFrame extends JFrame {
         status.setText("attaching to " + target.pid() + "\u2026");
         append("[*] attach \u2192 pid " + target.pid() + " (" + target.description() + ")");
 
+        final Path staleJar = staleCandidate;
         worker.submit(() -> {
-            Attempt attempt = automatic != null && !automatic.stillRunning()
-                    ? new Attempt(false, "Selected game exited or restarted before attachment") : attach(target, jar, settings);
+            Attempt attempt;
+            try {
+                // Describing two jars reads and hashes them; keep that off the EDT.
+                if (staleJar != null) {
+                    try {
+                        warnIfStale(staleJar, ClientJar.describe(staleJar));
+                    } catch (RuntimeException ignored) {
+                        // Advisory only; the attach itself reports real failures.
+                    }
+                }
+                attempt = automatic != null && !automatic.stillRunning()
+                        ? new Attempt(false, "Selected game exited or restarted before attachment") : attach(target, jar, settings);
+            } catch (Throwable failure) {
+                attempt = new Attempt(false, "injection failed: " + JvmScanner.describe(failure));
+            }
+            Attempt outcome = attempt;
             SwingUtilities.invokeLater(() -> {
-                if (automatic != null) autoInject.completed(automatic, attempt.ok());
-                status.setText(attempt.message());
-                operationDone(attempt.ok(), attempt.message());
-                append((attempt.ok() ? "[+] " : "[!] ") + attempt.message());
+                if (automatic != null) autoInject.completed(automatic, outcome.ok());
+                status.setText(outcome.message());
+                operationDone(outcome.ok(), outcome.message());
+                append((outcome.ok() ? "[+] " : "[!] ") + outcome.message());
                 inject.setEnabled(selected() != null);
                 launchOptions.setEnabled(true);
                 updateWatchLabel();
@@ -1336,8 +1410,7 @@ final class InjectorFrame extends JFrame {
     }
 
     private Path modsFolder() {
-        String text = modsField.getText().trim();
-        return text.isEmpty() ? null : Path.of(text);
+        return fieldPath("Mods folder", modsField.getText());
     }
 
     private Path selectedHost() {
@@ -1348,12 +1421,15 @@ final class InjectorFrame extends JFrame {
     }
 
     private Path selectedClient() {
-        String text = clientField.getText().trim();
-        return text.isEmpty() ? null : Path.of(text);
+        return fieldPath("Client JAR", clientField.getText());
     }
     private void installStartupMod(){
         Path client=selectedClient(),mods=modsFolder();
-        if(client==null||mods==null){append("[!] Select the client JAR and your Fabric profile's mods folder");return;}
+        if(client==null||mods==null){
+            if(clientField.getText().isBlank()||modsField.getText().isBlank())
+                append("[!] Select the client JAR and your Fabric profile's mods folder");
+            return;
+        }
         startupMod.setEnabled(false);
         new javax.swing.SwingWorker<Path,Void>(){
             @Override protected Path doInBackground()throws Exception{return StartupModInstaller.install(client,mods);}
@@ -1376,11 +1452,12 @@ final class InjectorFrame extends JFrame {
         Path host = selectedHost();
         Path client = selectedClient();
         if (host == null) {
-            append("[!] pick a mods folder and a mod");
+            if (modsField.getText().isBlank() || hostCombo.getSelectedItem() == null)
+                append("[!] pick a mods folder and a mod");
             return;
         }
         if (client == null) {
-            append("[!] pick the client jar");
+            if (clientField.getText().isBlank()) append("[!] pick the client jar");
             return;
         }
 
@@ -1391,13 +1468,19 @@ final class InjectorFrame extends JFrame {
         status.setText("merging\u2026");
         append("[*] merging " + client.getFileName() + " into " + host.getFileName());
         worker.submit(() -> {
-            SwingUtilities.invokeLater(() -> operation.step(3, "Backing up and merging the selected mod"));
-            ModMerger.Result result = ModMerger.install(host, client);
+            ModMerger.Result result;
+            try {
+                SwingUtilities.invokeLater(() -> operation.step(3, "Backing up and merging the selected mod"));
+                result = ModMerger.install(host, client);
+            } catch (Throwable failure) {
+                result = new ModMerger.Result(false, "merge failed: " + JvmScanner.describe(failure));
+            }
+            ModMerger.Result outcome = result;
             SwingUtilities.invokeLater(() -> {
-                operationDone(result.ok(), result.ok() ? "Installed; restart the game to load the client" : result.message());
-                status.setText(result.message());
-                append((result.ok() ? "[+] " : "[!] ") + result.message());
-                if (result.ok()) {
+                operationDone(outcome.ok(), outcome.ok() ? "Installed; restart the game to load the client" : outcome.message());
+                status.setText(outcome.message());
+                append((outcome.ok() ? "[+] " : "[!] ") + outcome.message());
+                if (outcome.ok()) {
                     append("[*] launch the game — the client loads inside "
                             + host.getFileName() + " and lists no new mod");
                 }
@@ -1416,11 +1499,17 @@ final class InjectorFrame extends JFrame {
         operation.step(3, "Restoring the original mod from its backup");
         status.setText("restoring\u2026");
         worker.submit(() -> {
-            ModMerger.Result result = ModMerger.remove(host);
+            ModMerger.Result result;
+            try {
+                result = ModMerger.remove(host);
+            } catch (Throwable failure) {
+                result = new ModMerger.Result(false, "restore failed: " + JvmScanner.describe(failure));
+            }
+            ModMerger.Result outcome = result;
             SwingUtilities.invokeLater(() -> {
-                operationDone(result.ok(), result.message());
-                status.setText(result.message());
-                append((result.ok() ? "[+] " : "[!] ") + result.message());
+                operationDone(outcome.ok(), outcome.message());
+                status.setText(outcome.message());
+                append((outcome.ok() ? "[+] " : "[!] ") + outcome.message());
                 updateModButtons();
             });
         });
@@ -1476,7 +1565,18 @@ final class InjectorFrame extends JFrame {
         operation.step(1, "Checking release source");
 
         String repo = RemoteClient.defaultRepo();
-        Path destination = RemoteClient.cacheDir();
+        Path destination;
+        try {
+            destination = RemoteClient.cacheDir();
+        } catch (RuntimeException failure) {
+            fetching.set(false);
+            busy.set(false);
+            repoJar.setEnabled(true);
+            operation.finish(false, "Cannot prepare download folder: " + JvmScanner.describe(failure));
+            status.setText("fetch failed");
+            append("[!] " + JvmScanner.describe(failure));
+            return;
+        }
         repoJar.setEnabled(false);
         status.setText("fetching from " + repo + "\u2026");
         append("[Injector] Fetching latest release from GitHub...");
@@ -1484,28 +1584,34 @@ final class InjectorFrame extends JFrame {
         append("[*] destination " + destination.resolve("cheatclient.jar"));
 
         fetchWorker.submit(() -> {
-            RemoteClient.Result result = RemoteClient.fetch(repo, "", message ->
-                    SwingUtilities.invokeLater(() -> operation.step(message.startsWith("Looking") ? 2 : 3, message)));
+            RemoteClient.Result result;
+            try {
+                result = RemoteClient.fetch(repo, "", message ->
+                        SwingUtilities.invokeLater(() -> operation.step(message.startsWith("Looking") ? 2 : 3, message)));
+            } catch (Throwable failure) {
+                result = new RemoteClient.Result(null, "fetch failed: " + JvmScanner.describe(failure), false);
+            }
+            RemoteClient.Result outcome = result;
             SwingUtilities.invokeLater(() -> {
                 fetching.set(false);
-                operationDone(result.ok(), result.message());
                 repoJar.setEnabled(true);
+                operationDone(outcome.ok(), outcome.message());
 
                 // Name the release and the asset that was chosen, not just "ok": with
                 // more than one asset on a release the picked one is the only way to
                 // tell a working download from an accidental source jar.
-                String source = result.source();
-                Path jar = result.jar();
-                if (result.ok() && jar != null) {
+                String source = outcome.source();
+                Path jar = outcome.jar();
+                if (outcome.ok() && jar != null) {
                     append("[Injector] Download complete.");
-                    append("[+] " + result.message());
+                    append("[+] " + outcome.message());
                     if (!source.isBlank()) append("[*] from " + source);
                     setField(jarField, jar.toString());
                     status.setText("fetched " + jar.getFileName());
                     savePrefs();
                     loadHosts();
                 } else {
-                    append("[!] " + result.message());
+                    append("[!] " + outcome.message());
                     status.setText("fetch failed");
                 }
             });
@@ -1520,6 +1626,7 @@ final class InjectorFrame extends JFrame {
             RemoteClient.UpdateCheck result;
             try { result=RemoteClient.checkLatest(chosen.isBlank()?null:Path.of(chosen)); }
             catch(RuntimeException failure) { result=new RemoteClient.UpdateCheck(false,false,"Could not check the selected client path: "+failure.getMessage(),""); }
+            catch(Throwable failure) { result=new RemoteClient.UpdateCheck(false,false,"Update check failed: "+failure.getMessage(),""); }
             RemoteClient.UpdateCheck check=result;
             SwingUtilities.invokeLater(()->{
                 fetching.set(false);repoJar.setEnabled(true);
@@ -1587,6 +1694,34 @@ final class InjectorFrame extends JFrame {
         field.setCaretPosition(0);
     }
 
+    /** Parses a path from a field or prefs; null when the platform rejects the syntax. */
+    private static Path parsePath(String text) {
+        if (text == null || text.isBlank()) return null;
+        try {
+            return Path.of(text.trim());
+        } catch (InvalidPathException invalid) {
+            return null;
+        }
+    }
+
+    /** Parses one path field, logging an invalid value once until it changes. */
+    private Path fieldPath(String label, String raw) {
+        String text = raw == null ? "" : raw.trim();
+        if (text.isEmpty()) {
+            pathWarnings.remove(label);
+            return null;
+        }
+        Path path = parsePath(text);
+        if (path == null) {
+            if (!text.equals(pathWarnings.put(label, text))) {
+                append("[!] " + label + " is not a valid path: " + text);
+            }
+            return null;
+        }
+        pathWarnings.remove(label);
+        return path;
+    }
+
     private void savePrefs() {
         PREFS.put("clientJar", jarField.getText());
         PREFS.put("hook", hookField.getText());
@@ -1604,11 +1739,16 @@ final class InjectorFrame extends JFrame {
      */
     private static String preferredClientJar(String saved) {
         if (saved == null || saved.isBlank()) return defaultClientJar();
-        Path path = Path.of(saved);
-        Path legacy = Path.of(System.getProperty("user.home"), ".uc");
-        Path canonical = RemoteClient.cacheDir().resolve("cheatclient.jar");
-        if (path.startsWith(legacy) && Files.isRegularFile(canonical)) {
-            return canonical.toString();
+        Path path = parsePath(saved);
+        if (path == null) return defaultClientJar();
+        try {
+            Path legacy = Path.of(System.getProperty("user.home"), ".uc");
+            Path canonical = RemoteClient.cacheDir().resolve("cheatclient.jar");
+            if (path.startsWith(legacy) && Files.isRegularFile(canonical)) {
+                return canonical.toString();
+            }
+        } catch (RuntimeException ignored) {
+            // Cache locations unresolvable: keep the saved path rather than failing startup.
         }
         return saved;
     }
@@ -1656,7 +1796,8 @@ final class InjectorFrame extends JFrame {
 
         ClientJar repo = ClientJar.describe(canonical);
         if (repo.digest().equals(chosen.digest())) return;
-        append("[!] this is not the fetched build; repo copy is " + repo.line());
+        String warning = "[!] this is not the fetched build; repo copy is " + repo.line();
+        SwingUtilities.invokeLater(() -> append(warning));
     }
 
     private static String defaultClientJar() {
@@ -2079,6 +2220,7 @@ final class InjectorFrame extends JFrame {
                 public void keyPressed(KeyEvent event) {
                     if (event.getKeyCode() == KeyEvent.VK_ESCAPE) {
                         setText("");
+                        event.consume();
                     }
                 }
             });

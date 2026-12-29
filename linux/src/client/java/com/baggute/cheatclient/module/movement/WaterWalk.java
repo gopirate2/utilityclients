@@ -43,6 +43,9 @@ public class WaterWalk extends Module {
     private boolean sprintApplied;
     /** This module issued the sprint command and still owns that sprint state. */
     private boolean sprintOwned;
+    /** Player and level this module's sprint ownership belongs to. */
+    private net.minecraft.client.player.LocalPlayer owner;
+    private net.minecraft.client.multiplayer.ClientLevel ownerLevel;
 
     public WaterWalk() {
         super("WaterWalk", "Walk on top of water.", Category.MOVEMENT);
@@ -57,27 +60,37 @@ public class WaterWalk extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null) return;
+        if (mc.player == null || mc.level == null) {
+            resetSprint();
+            owner = null;
+            ownerLevel = null;
+            return;
+        }
+        if (owner != mc.player || ownerLevel != mc.level) {
+            resetSprint();
+            owner = mc.player;
+            ownerLevel = mc.level;
+        }
         if (!mc.player.isSprinting()) sprintOwned = false;
 
         // A passenger's position belongs to the vehicle and creative flight has its
         // own physics; writing either one fights the game and desyncs the server.
-        if (mc.player.isPassenger() || mc.player.isSpectator()) { sprintApplied = false; return; }
-        if (mc.player.getAbilities().flying) { sprintApplied = false; return; }
+        if (mc.player.isPassenger() || mc.player.isSpectator()) { resetSprint(); return; }
+        if (mc.player.getAbilities().flying) { resetSprint(); return; }
 
         BlockPos fluid = fluidBlockUnder(mc);
-        if (fluid == null) { sprintApplied = false; return; }
+        if (fluid == null) { resetSprint(); return; }
 
         double surfaceY = fluid.getY() + mc.level.getFluidState(fluid).getHeight(mc.level, fluid) + hoverHeight.get();
         Vec3 pos = mc.player.position();
-        if (Math.abs(pos.y - surfaceY) > MAX_SNAP) { sprintApplied = false; return; } // teleport, not a bob
+        if (Math.abs(pos.y - surfaceY) > MAX_SNAP) { resetSprint(); return; } // teleport, not a bob
 
         // Never pin into a block: if the space the player would occupy at the target
         // height is obstructed (a ceiling one cell above the water), skip the lift.
         double rise = Math.max(0.0, surfaceY - pos.y);
         var targetBox = mc.player.getBoundingBox().move(0, rise + 0.01, 0);
         // Block-only: other entities overlapping the raised box must not stop the hold.
-        if (!mc.level.noBlockCollision(mc.player, targetBox)) { sprintApplied = false; return; }
+        if (!mc.level.noBlockCollision(mc.player, targetBox)) { resetSprint(); return; }
 
         boolean held = pos.y <= surfaceY;
         if (held) {
@@ -99,8 +112,29 @@ public class WaterWalk extends Module {
                 if (!mc.player.isSprinting()) { Stealth.setSprinting(mc, true); sprintOwned = true; }
             }
         } else {
-            sprintApplied = false;
+            resetSprint();
         }
+    }
+
+    /** Clears the per-contact sprint latch and ownership together. */
+    private void resetSprint() {
+        sprintApplied = false;
+        sprintOwned = false;
+    }
+
+    /** True only while the owned player is still standing on the owned fluid contact. */
+    private boolean hasActiveContact(Minecraft mc) {
+        if (mc == null || mc.player == null || mc.level == null) return false;
+        if (mc.player != owner || mc.level != ownerLevel) return false;
+        if (mc.player.isPassenger() || mc.player.isSpectator() || mc.player.getAbilities().flying) return false;
+        BlockPos fluid = fluidBlockUnder(mc);
+        if (fluid == null) return false;
+        double surfaceY = fluid.getY() + mc.level.getFluidState(fluid).getHeight(mc.level, fluid) + hoverHeight.get();
+        Vec3 pos = mc.player.position();
+        if (pos.y > surfaceY || surfaceY - pos.y > MAX_SNAP) return false;
+        double rise = Math.max(0.0, surfaceY - pos.y);
+        var targetBox = mc.player.getBoundingBox().move(0, rise + 0.01, 0);
+        return mc.level.noBlockCollision(mc.player, targetBox);
     }
 
     /** Source block directly under the feet, or null when there is no fluid to stand on. */
@@ -120,19 +154,21 @@ public class WaterWalk extends Module {
 
     @Override
     protected void onEnable() {
-        sprintApplied = false;
-        sprintOwned = false;
+        resetSprint();
+        owner = null;
+        ownerLevel = null;
         UtilityClient.LOGGER.info("[WaterWalk] enabled");
     }
 
     @Override
     protected void onDisable() {
         Minecraft mc = Minecraft.getInstance();
-        if (sprintOwned && mc != null && mc.player != null && mc.player.isSprinting()) {
+        if (sprintOwned && hasActiveContact(mc) && mc.player.isSprinting()) {
             try { Stealth.setSprinting(mc, false); } catch (Throwable ignored) { }
         }
-        sprintApplied = false;
-        sprintOwned = false;
+        resetSprint();
+        owner = null;
+        ownerLevel = null;
         UtilityClient.LOGGER.info("[WaterWalk] disabled");
     }
 }

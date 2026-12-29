@@ -111,9 +111,13 @@ public final class StealthNative {
         if (!present || !bundledMatches(dll)) {
             // Refresh a stale or truncated DLL so a client update's new native
             // payload is actually loaded instead of the old file on disk.
-            if (!extractBundled(dll) && !present) {
-                lastError = "missing: " + dll;
-                LogManager.log("WARN", "stealth native library not present", null);
+            // A failed refresh is fatal even when an old file exists: loading it
+            // would map bytes that do not match the shipped payload.
+            if (!extractBundled(dll)) {
+                if (!present) {
+                    lastError = "missing: " + dll;
+                    LogManager.log("WARN", "stealth native library not present", null);
+                }
                 return false;
             }
         }

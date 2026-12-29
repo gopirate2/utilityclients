@@ -436,7 +436,9 @@ public class ModuleManager {
     public void disableCategories(Category... categories) {
         Minecraft.getInstance().execute(() -> {
             for (Category category : categories) {
-                for (Module module : getByCategory(category)) {
+                // Raw list: getByCategory() filters unlisted modules such as
+                // SeedCrackerX, which would stay enabled after a category switch.
+                for (Module module : byCategory.getOrDefault(category, List.of())) {
                     if (module.isEnabled()) service(module.getName() + "/disable", () -> module.setEnabled(false));
                 }
             }

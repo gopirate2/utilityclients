@@ -159,16 +159,14 @@ public final class AutoEat extends Module {
     protected void onDisable() {
         Minecraft mc = Minecraft.getInstance();
         stop(mc);
-        // The module stops ticking once disabled. If the release/restore could not go
-        // out on this tick (screen open, paused, arbiter busy), Stealth retries the
-        // release it queued, and the owed slot is queued here in the same way.
-        // Never swap while a foreign item is in use: the swap would cancel that use.
-        // Retain ownership instead so a later stop/enable can restore the slot.
-        boolean foreignUse = mc.player != null && mc.player.isUsingItem() && ownedUse == null;
+        // stop() only leaves ownership behind while a use is still active (our
+        // release was refused or a foreign item is in use). Never swap then and
+        // never drop the owed restore: Stealth.restoreSlot queues it while an item
+        // is in use and sends it once the use has finished.
         if (mc.player != null && ownedSlot >= 0 && oldSlot >= 0 && ownedSlot != oldSlot
-                && mc.player.getInventory().getSelectedSlot() == ownedSlot && !foreignUse) {
+                && mc.player.getInventory().getSelectedSlot() == ownedSlot) {
             com.baggute.cheatclient.util.Stealth.restoreSlot(mc, oldSlot);
-            clear();
         }
+        clear();
     }
 }

@@ -68,17 +68,20 @@ public class NoFall extends Module {
     }
 
     /**
-     * Whether a solid top face sits within {@code probe} blocks below the player's feet.
+     * Whether a solid top face sits within {@code probe} blocks below the player's feet
+     * along this tick's horizontal travel.
      *
      * <p>Walks the actual ray rather than sampling one block position: a fall at speed
      * crosses a full block per tick, and a single {@code below()} lookup reads the
-     * block the player has already left.
+     * block the player has already left. The horizontal delta is included so a step off
+     * a ledge cannot claim ground under the stale column.
      */
     private boolean groundWithin(Minecraft mc, double probe) {
         if (mc.level == null || mc.player == null) return false;
 
         Vec3 from = mc.player.position();
-        Vec3 to = from.add(0, -probe, 0);
+        Vec3 motion = mc.player.getDeltaMovement();
+        Vec3 to = from.add(motion.x, -probe, motion.z);
 
         BlockHitResult hit = mc.level.clip(new ClipContext(
                 from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));

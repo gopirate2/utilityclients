@@ -101,6 +101,16 @@ public class UtilityClient implements ClientModInitializer {
                 }
             }
         } finally {
+            // Direct unload (agent/injector or a module) must remove the native swap
+            // hook and overlay window too, not just switch modules off. Modules are
+            // already disabled above, so nothing can re-apply an affinity here; both
+            // call paths run on the client thread. Native failures must not abort
+            // the rest of the unload.
+            try {
+                com.baggute.cheatclient.stealth.ScreenBypass.releaseStealth();
+            } catch (Throwable failure) {
+                LOGGER.warn("[UtilityClient] stealth release failed during unload", failure);
+            }
             ContainerMouseHooks.clear();
             if (moduleManager != null) moduleManager.closeCustomModules();
             com.baggute.cheatclient.render.HudOverlay.shutdown();

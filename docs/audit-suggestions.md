@@ -129,6 +129,15 @@ follow-up work remains.
 | 119 | EspExtractor: compute crosshair pick lazily on first drawn tracer | Render | Fixed |
 | 120 | WaterWalk: use noBlockCollision so entities do not block the lift | Movement | Fixed |
 | 121 | Move BlockEspExtractor.java and StorageEspExtractor.java to render/ to match their package declarations | Render | Fixed |
+| 122 | PacketDelayMixin: split three @Inject handlers with matching packet params; MouseMixin WrapOperation preserves original.call via GameplayHooks overload | Mixins | Fixed |
+| 123 | ScreenBypass: time-gated retries, whole-window menu-affinity release, togglePanic released guard, dead offscreen FBO path removed | Stealth | Fixed |
+| 124 | Combat aim: LungeSwap fast-hand stage/original slot/notify throttle, AimPipeline drift+zero-vector guards, AimAssist/Aimbot world reset, HitSelect null mc | Combat | Fixed |
+| 125 | Lifecycle: AutoEat queued restore + Stealth wait while using item, ModuleManager raw category list, Module forget in finally, GamemodeDetector try/catch | Lifecycle | Fixed |
+| 126 | GUI: TerminalScreen moduleManager guards + codepoint backspace, HudEditor picker row bound + remove-button hover geometry | GUI | Fixed |
+| 127 | StreamProof/HudOverlay/StealthNative/StealthInitializer: unload release, ownership retention, fallback latch, stale DLL refusal, static WndProc, class unregister, GDI cleanup, HWND sync | Stealth | Fixed |
+| 128 | Movement/player: WaterWalk sprint ownership/contact, AutoTotem rotatedThisTick guard, CartGrabber cooldown, NoFall horizontal probe, InvManager cooldown reset | Movement | Fixed |
+| 129 | Injector UI/remote: invalid path handling, worker finally, terminal early returns, ESC consume, off-EDT staleness, bounded reads, update.json validation, capture release | Injector | Fixed |
+| 130 | Injector agent: loader-local probe, PatchSummary partial reporting, Relay/JarFile leaks, interrupt cancellation, direct URLClassLoader, bounded nested jars, pre-append validation | Injector | Fixed |
 
 ## Verification
 

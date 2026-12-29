@@ -41,6 +41,7 @@ public class AimAssist extends Module {
     private final Random rng = new Random();
     private Entity lockedTarget = null;
     private long lastTargetChangeMs = 0L;
+    private net.minecraft.client.multiplayer.ClientLevel lastLevel;
 
     private Vec3 currentOffset = Vec3.ZERO;
     private long lastOffsetChangeMs = 0L;
@@ -104,7 +105,16 @@ public class AimAssist extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null || mc.gui.screen() != null || mc.isPaused()) {
+        if (mc.player == null || mc.level == null) {
+            resetState();
+            lastLevel = mc.level;
+            return;
+        }
+        if (mc.level != lastLevel) {
+            resetState();
+            lastLevel = mc.level;
+        }
+        if (mc.gui.screen() != null || mc.isPaused()) {
             lockedTarget = null;
             return;
         }
@@ -265,17 +275,25 @@ public class AimAssist extends Module {
 
     @Override
     protected void onEnable() {
-        lockedTarget = null;
-        currentOffset = Vec3.ZERO;
-        lastOffsetChangeMs = 0L;
-        inMiss = false;
-        missStartMs = 0L;
-        lastMissRollMs = 0L;
+        resetState();
         UtilityClient.LOGGER.info("[AimAssist] enabled");
     }
 
     @Override
     protected void onDisable() {
+        resetState();
         UtilityClient.LOGGER.info("[AimAssist] disabled");
+    }
+
+    /** Clears every piece of per-session aim state: target lock, offset and miss cycle. */
+    private void resetState() {
+        lockedTarget = null;
+        currentOffset = Vec3.ZERO;
+        lastOffsetChangeMs = 0L;
+        inMiss = false;
+        missStartMs = 0L;
+        missTargetPoint = Vec3.ZERO;
+        lastMissRollMs = 0L;
+        lastTargetChangeMs = 0L;
     }
 }

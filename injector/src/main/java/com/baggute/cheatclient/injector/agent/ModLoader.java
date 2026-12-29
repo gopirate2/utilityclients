@@ -1,7 +1,9 @@
 package com.baggute.cheatclient.injector.agent;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -10,6 +12,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,6 +45,13 @@ import java.util.jar.JarFile;
 final class ModLoader {
 
     private static final String CLIENT_INITIALIZER = "net.fabricmc.api.ClientModInitializer";
+    /** Cap for one nested jar streamed out of untrusted mod metadata. */
+    private static final long MAX_JAR_BYTES = 64L * 1024 * 1024;
+    private static final int MAX_NESTED_JARS = 64;
+    private static final int MAX_NESTING_DEPTH = 8;
+    /** Game loaders already extended by this JVM; a later attempt would append the same jar twice. */
+    private static final Map<ClassLoader, String> APPENDED =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     private ModLoader() {
     }
@@ -83,9 +93,27 @@ final class ModLoader {
             } catch (ReflectiveOperationException failure) { return false; }
         }
 
+        String appended = APPENDED.get(gameLoader);
+        if (appended != null) {
+            Relay.log("mod", "game classloader already extended with " + appended
+                    + "; restart Minecraft before loading " + jar.getName() + " again");
+            return false;
+        }
         ClassPath classPath = classPath(inst, gameLoader);
-        if (classPath == null || !appendJar(classPath, jar)) return false;
-        if (!appendNested(classPath, jar)) return false;
+        if (classPath == null) return false;
+        // Extract and validate every nested jar before the live loader is touched:
+        // a malformed nested jar must not leave the main jar permanently appended.
+        List<Path> nested;
+        try { nested = new NestedCollector().collect(jar); }
+        catch (Throwable failure) {
+            Relay.log("mod", "nested jars rejected before classpath change: " + unwrap(failure));
+            return false;
+        }
+        if (!appendJar(classPath, jar)) return false;
+        // From here the live loader is modified; a failed linkage/init step must not
+        // be retried by appending the same jar a second time.
+        APPENDED.put(gameLoader, jar.getName());
+        if (!appendNested(classPath, nested)) return false;
         if (!HookLinkage.ready(gameLoader)) return false;
 
         // Already-loaded classes need shape-preserving runtime hooks. Registering
@@ -164,42 +192,77 @@ final class ModLoader {
      * Fabric's nested jars (cloth-config, seedfinding, latticg) are invisible to a
      * plain URLClassLoader, so each one is unpacked to temp and added as well.
      * Without this the client dies on its first seedfinding reference.
+     *
+     * <p>Nested jars come from untrusted mod metadata, so extraction is streamed
+     * under a size cap, recursion is depth- and count-bounded, and a digest seen
+     * once is never extracted again (duplicate entries and nested cycles stop).
      */
-    private static boolean appendNested(ClassPath classPath, File jar) {
-        try (JarFile file = new JarFile(jar)) {
-            List<JarEntry> nested = file.stream()
-                    .filter(entry -> !entry.isDirectory())
-                    .filter(entry -> entry.getName().startsWith("META-INF/jars/"))
-                    .filter(entry -> entry.getName().endsWith(".jar"))
-                    .toList();
+    private static final class NestedCollector {
+        private final Set<String> seen = new HashSet<>();
+        private final List<Path> collected = new ArrayList<>();
+        private int count;
 
-            // Content-addressed cache: repeated attachments reuse the same extracted
-            // jar instead of leaving a new uc-nested-*.jar behind every time.
-            Path cache = Path.of(System.getProperty("java.io.tmpdir"), "utilityclient-nested");
-            Files.createDirectories(cache);
-            for (JarEntry entry : nested) {
-                Path cached;
-                try (InputStream in = file.getInputStream(entry)) {
-                    byte[] bytes = in.readAllBytes();
-                    String digest = java.util.HexFormat.of().formatHex(
-                            java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
-                    cached = cache.resolve(digest + ".jar");
-                    if (!Files.isRegularFile(cached) || !matchesDigest(cached, digest)) {
-                        Path staging = Files.createTempFile(cache, ".nested-", ".tmp");
-                        try {
-                            Files.write(staging, bytes);
+        List<Path> collect(File jar) throws Exception {
+            visit(jar, 0);
+            return collected;
+        }
+
+        private void visit(File jar, int depth) throws Exception {
+            if (depth > MAX_NESTING_DEPTH) {
+                throw new IOException("nested jar depth exceeds " + MAX_NESTING_DEPTH);
+            }
+            try (JarFile file = new JarFile(jar)) {
+                List<JarEntry> nested = file.stream()
+                        .filter(entry -> !entry.isDirectory())
+                        .filter(entry -> entry.getName().startsWith("META-INF/jars/"))
+                        .filter(entry -> entry.getName().endsWith(".jar"))
+                        .toList();
+
+                // Content-addressed cache: repeated attachments reuse the same extracted
+                // jar instead of leaving a new uc-nested-*.jar behind every time.
+                Path cache = Path.of(System.getProperty("java.io.tmpdir"), "utilityclient-nested");
+                Files.createDirectories(cache);
+                for (JarEntry entry : nested) {
+                    if (++count > MAX_NESTED_JARS) {
+                        throw new IOException("more than " + MAX_NESTED_JARS + " nested jars");
+                    }
+                    if (entry.getSize() > MAX_JAR_BYTES) {
+                        throw new IOException("nested jar " + entry.getName()
+                                + " exceeds " + MAX_JAR_BYTES + " bytes");
+                    }
+                    Path staging = Files.createTempFile(cache, ".nested-", ".tmp");
+                    String digest;
+                    Path cached;
+                    try {
+                        try (InputStream in = file.getInputStream(entry)) {
+                            digest = copyAndDigest(in, staging, MAX_JAR_BYTES);
+                        }
+                        cached = cache.resolve(digest + ".jar");
+                        if (!Files.isRegularFile(cached) || !matchesDigest(cached, digest)) {
                             // A cached file whose bytes do not match its digest name is
                             // corrupted or substituted: replace it instead of trusting it.
-                            Files.move(staging, cached, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                        } finally { Files.deleteIfExists(staging); }
+                            Files.move(staging, cached,
+                                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            staging = null;
+                        }
+                    } finally {
+                        if (staging != null) Files.deleteIfExists(staging);
                     }
+                    if (!matchesDigest(cached, digest)) {
+                        throw new IOException("nested jar cache verification failed: " + cached);
+                    }
+                    if (!seen.add(digest)) continue;
+                    collected.add(cached);
+                    visit(cached.toFile(), depth + 1);
                 }
-                classPath.add(cached);
-                if (!appendNested(classPath, cached.toFile())) return false;
             }
-            if (!nested.isEmpty()) {
-                Relay.log("mod", "added " + nested.size() + " nested jar(s)");
-            }
+        }
+    }
+
+    private static boolean appendNested(ClassPath classPath, List<Path> nested) {
+        try {
+            for (Path path : nested) classPath.add(path);
+            if (!nested.isEmpty()) Relay.log("mod", "added " + nested.size() + " nested jar(s)");
             return true;
         } catch (Throwable failure) {
             Relay.log("mod", "nested jars failed: " + unwrap(failure));
@@ -207,11 +270,33 @@ final class ModLoader {
         }
     }
 
+    /** Streams one untrusted entry into {@code target}, returning its SHA-256 hex digest. */
+    private static String copyAndDigest(InputStream in, Path target, long limit) throws Exception {
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        long total = 0;
+        byte[] buffer = new byte[8192];
+        try (OutputStream out = Files.newOutputStream(target)) {
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                total += read;
+                if (total > limit) throw new IOException("nested jar exceeds " + limit + " bytes");
+                digest.update(buffer, 0, read);
+                out.write(buffer, 0, read);
+            }
+        }
+        return java.util.HexFormat.of().formatHex(digest.digest());
+    }
+
     private static boolean matchesDigest(Path file, String digest) {
         try {
-            byte[] content = Files.readAllBytes(file);
-            return digest.equals(java.util.HexFormat.of().formatHex(
-                    java.security.MessageDigest.getInstance("SHA-256").digest(content)));
+            if (Files.size(file) > MAX_JAR_BYTES) return false;
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            try (InputStream in = Files.newInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) != -1) md.update(buffer, 0, read);
+            }
+            return digest.equals(java.util.HexFormat.of().formatHex(md.digest()));
         } catch (Exception unreadable) { return false; }
     }
 
@@ -315,7 +400,15 @@ final class ModLoader {
         });
         minecraft.getMethod("execute", Runnable.class).invoke(client, task);
         try { return task.get(30, java.util.concurrent.TimeUnit.SECONDS); }
-        catch (java.util.concurrent.TimeoutException failure) { expired.set(true); task.cancel(false); throw failure; }
+        catch (java.util.concurrent.TimeoutException failure) {
+            expired.set(true); task.cancel(false); throw failure;
+        } catch (InterruptedException failure) {
+            expired.set(true); task.cancel(false);
+            Thread.currentThread().interrupt();
+            throw failure;
+        } catch (java.util.concurrent.CancellationException failure) {
+            expired.set(true); task.cancel(false); throw failure;
+        }
     }
 
     private static List<String> classNames(File jar) {
@@ -405,12 +498,9 @@ final class ModLoader {
     }
 
     private static URLClassLoader asUrlLoader(ClassLoader loader) {
-        ClassLoader current = loader;
-        while (current != null) {
-            if (current instanceof URLClassLoader url) return url;
-            current = current.getParent();
-        }
-        return null;
+        // Only the game's own loader may be extended: mutating an ancestor URLClassLoader
+        // would change class lookup for every other loader that shares it.
+        return loader instanceof URLClassLoader url ? url : null;
     }
 
     /** {@code URLClassLoader.addURL} is protected; java.net is not open by default. */

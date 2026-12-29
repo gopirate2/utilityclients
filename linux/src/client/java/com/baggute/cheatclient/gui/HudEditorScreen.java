@@ -132,8 +132,11 @@ public class HudEditorScreen extends Screen {
             int w = Math.max(24, (int) (b[2] * s));
             int h = Math.max(10, (int) (b[3] * s));
 
-            boolean hover = mouseX >= x - 4 && mouseX <= x + w + 4
-                    && mouseY >= y - 4 && mouseY <= y + h + 4;
+            int[] removeBox = removeRect(x, y, w);
+            boolean overRemove = mouseX >= removeBox[0] && mouseX <= removeBox[0] + removeBox[2]
+                    && mouseY >= removeBox[1] && mouseY <= removeBox[1] + removeBox[3];
+            boolean hover = overRemove || (mouseX >= x - 4 && mouseX <= x + w + 4
+                    && mouseY >= y - 4 && mouseY <= y + h + 4);
             boolean active = dragWidget == widget;
             int border = hover || active ? Ui.accent() : 0x50FFFFFF;
             int fill = hover ? Ui.WASH : 0x0CFFFFFF;
@@ -278,7 +281,7 @@ public class HudEditorScreen extends Screen {
             if (my >= top && my < pickerListBottom()) {
                 int index = pickerScroll + (int) ((my - top) / ROW_H);
                 List<Hud.Widget> widgets = hud.widgets();
-                if (index >= 0 && index < widgets.size()) {
+                if (index >= 0 && index < widgets.size() && index < pickerScroll + pickerVisibleRows()) {
                     Hud.Widget widget = widgets.get(index);
                     if (hud.isWidgetEnabled(widget)) hud.removeWidget(widget);
                     else hud.addWidget(widget);
@@ -317,12 +320,13 @@ public class HudEditorScreen extends Screen {
             int w = Math.max(24, (int) (b[2] * s));
             int h = Math.max(10, (int) (b[3] * s));
 
-            if (hit(mx, my, removeRect(x, y, w))) {
-                hud.removeWidget(widget);
-                save();
-                return true;
-            }
-            if (mx >= x - 4 && mx <= x + w + 4 && my >= y - 4 && my <= y + h + 4) {
+            boolean overRemove = hit(mx, my, removeRect(x, y, w));
+            if (overRemove || (mx >= x - 4 && mx <= x + w + 4 && my >= y - 4 && my <= y + h + 4)) {
+                if (overRemove) {
+                    hud.removeWidget(widget);
+                    save();
+                    return true;
+                }
                 if (event.button() == 1) {
                     save();
                     // Scope the settings panel to this widget's own rows

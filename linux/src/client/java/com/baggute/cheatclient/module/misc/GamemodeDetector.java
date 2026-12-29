@@ -88,19 +88,25 @@ public final class GamemodeDetector extends Module {
      * caller is already on it.
      */
     public static void onPlayerInfoPacket() {
-        packetsSeen++;
-        lastPacketMs = System.currentTimeMillis();
+        try {
+            packetsSeen++;
+            lastPacketMs = System.currentTimeMillis();
 
-        GamemodeDetector detector = instance();
-        if (detector == null || !detector.isEnabled()) return;
+            GamemodeDetector detector = instance();
+            if (detector == null || !detector.isEnabled()) return;
 
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null) return;
-        if (mc.isSameThread()) {
-            detector.reconcile("packet");
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null) return;
+            if (mc.isSameThread()) {
+                detector.reconcile("packet");
+            }
+            // Off-thread: the tick poll picks it up. PlayerInfo is not thread-safe and
+            // reading it from the packet thread is how a detector becomes a crash.
+        } catch (Throwable failure) {
+            // Runs inside packet handling: a detector bug must never take the
+            // connection down, but it has to be visible in the error channel.
+            com.baggute.cheatclient.util.ClientErrors.report("GamemodeDetector/packet", failure);
         }
-        // Off-thread: the tick poll picks it up. PlayerInfo is not thread-safe and
-        // reading it from the packet thread is how a detector becomes a crash.
     }
 
     // ---- tick ----

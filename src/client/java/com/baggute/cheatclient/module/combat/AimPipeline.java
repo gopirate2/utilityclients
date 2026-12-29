@@ -127,6 +127,7 @@ public final class AimPipeline {
         if (mc.player == null) return;
         Vec3 eye = mc.player.getEyePosition(1.0f);
         Vec3 delta = worldPoint.subtract(eye);
+        if (delta.lengthSqr() < 1e-8) return;
         double horizontal = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 
         float targetYaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0);
@@ -148,6 +149,7 @@ public final class AimPipeline {
         if (mc.player == null) return;
         Vec3 eye = mc.player.getEyePosition(1.0f);
         Vec3 delta = worldPoint.subtract(eye);
+        if (delta.lengthSqr() < 1e-8) return;
         double horizontal = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 
         float targetYaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0);
@@ -194,7 +196,10 @@ public final class AimPipeline {
         // The final tick consumes the remainder, rather than approaching forever.
         float jitter = remainingTicks == 1 ? 0.0f : Math.max(0.0f, driftPixels);
         float yawStep = quantizeJittered(dy / remainingTicks, gcd, jitter, 0);
-        float pitchStep = quantizeJittered(dp / remainingTicks, gcd, jitter, 1);
+        // A locked pitch (vertical off) must not inherit pitch drift; drop the
+        // walk so a later pitch aim starts clean.
+        float pitchStep = dp == 0.0f ? 0.0f : quantizeJittered(dp / remainingTicks, gcd, jitter, 1);
+        if (dp == 0.0f) DRIFT[1] = 0.0f;
         yawStep = Mth.clamp(yawStep, -pixelCap, pixelCap);
         pitchStep = Mth.clamp(pitchStep, -pixelCap, pixelCap);
         // Clamp in pixel space so hitting a pitch pole preserves quantization.

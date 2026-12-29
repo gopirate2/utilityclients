@@ -24,6 +24,8 @@ public final class Aimbot extends Module {
     private final BoolSetting snapEyes = new BoolSetting("aimEyes", "Aim at the head instead of the box", false);
     private LivingEntity tracked;
     private long lastFrame;
+    private net.minecraft.client.multiplayer.ClientLevel lastLevel;
+    private net.minecraft.client.player.LocalPlayer lastPlayer;
 
     public Aimbot() {
         super("Aimbot", "Rotates toward a visible living target while attacking.", Category.COMBAT);
@@ -36,6 +38,14 @@ public final class Aimbot extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
+        // The tracked entity belongs to one world and one local player; drop it
+        // on unload, disconnect or dimension change before it can be reused.
+        if (mc.level != lastLevel || mc.player != lastPlayer) {
+            tracked = null;
+            lastFrame = 0;
+            lastLevel = mc.level;
+            lastPlayer = mc.player;
+        }
         if (mc.player == null || mc.level == null) return;
         if (mc.gui.screen() != null || mc.isPaused()) return;
         if (!mc.options.keyAttack.isDown() || !PhysicalInput.focused(mc)) { tracked = null; lastFrame = 0; return; }
@@ -71,7 +81,7 @@ public final class Aimbot extends Module {
         double cap = (90 + 630 * speed) * seconds;
         return (float) Math.max(-cap, Math.min(cap, error * amount));
     }
-    @Override protected void onEnable() { tracked = null; lastFrame = 0; }
-    @Override protected void onDisable() { tracked = null; lastFrame = 0; }
-    @Override public void onInputSuspended() { tracked = null; lastFrame = 0; }
+    @Override protected void onEnable() { tracked = null; lastFrame = 0; lastLevel = null; lastPlayer = null; }
+    @Override protected void onDisable() { tracked = null; lastFrame = 0; lastLevel = null; lastPlayer = null; }
+    @Override public void onInputSuspended() { tracked = null; lastFrame = 0; lastLevel = null; lastPlayer = null; }
 }

@@ -632,3 +632,83 @@ gradlew -p injector regressionCheck                             -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r14b.log)
 ```
+
+## 15. Round-16/17 audit (stealth, combat aim, lifecycle, GUI, injector, movement/player)
+
+### Stealth / mixins
+- `PacketDelayMixin`: the three-packet `@Inject` with only `CallbackInfo` was split into three
+  handlers matching the 26.2 `ClientPacketListener` descriptors
+  (`handleEntityPositionSync`, `handleTeleportEntity`, `handleRemoveEntities`).
+- `MouseMixin`: the `@WrapOperation` on `OptionInstance.get()` now passes through
+  `original.call(option)` via a new `GameplayHooks.lightmapOption(Object, Object)` overload; the
+  one-arg entry point used by `GammaMixin`/`RuntimePatcher` is unchanged.
+- `ScreenBypass`: exclusion retries are time-gated only (a refusal no longer retried every tick);
+  whole-window mode releases a menu-only affinity before clearing `screenExcluded`; `togglePanic`
+  is a no-op after release; the dead off-screen framebuffer path (never called, `framebuffer`
+  always 0) and its unused imports/fields were removed, `deferralUsable()` now reports false.
+- `HudOverlay`: one `static final` WndProc registered once, `UnregisterClassW` on shutdown,
+  previous bitmap restored and `Graphics2D` disposed on resize/clear/shutdown, affinity-failure
+  backoff applies when the HWND already exists, `hwndValue()`/`affinity()` synchronized.
+- `StealthNative`: a mismatched bundled DLL that fails extraction now always refuses to load
+  instead of falling back to a stale file. `StreamProof`: unloaded/released early return,
+  ownership retained until release is verified or live affinity is `WDA_NONE`, fallback latch
+  cleared on success, null `Minecraft` guard. `StealthInitializer`: same ownership retention.
+  `UtilityClient.unload()` now calls `ScreenBypass.releaseStealth()` before teardown.
+  `PanicHandler` docs aligned to the Right Ctrl default (code already matched `StealthConfig`).
+
+### Combat aim
+- `LungeSwap`: armed while already holding the Lunge spear now runs the fast-hand stage first,
+  restores the original selected slot afterwards, and throttles missing-item notices on the
+  auto path (manual key press still immediate).
+- `AimPipeline`: pitch drift/jitter is skipped when the pitch delta is zero (`vertical=false`);
+  `rotateTo`/`tickRotate` return on a zero-length delta instead of steering to yaw -90.
+- `AimAssist`/`Aimbot`: miss/tracked state resets on world or player change.
+- `HitSelect.shouldBlock(Minecraft, Entity)`: null `mc` guard.
+
+### Lifecycle
+- `AutoEat`/`Stealth`: `onDisable` never swaps during an active item use; owed restores are
+  queued through `Stealth.restoreSlot`, and the restore queue now waits while `isUsingItem()`.
+- `ModuleManager.disableCategories` iterates the raw category list so unlisted modules are
+  disabled too; `Module.changeState` runs `ActionTiming.forget(this)` in a finally;
+  `GamemodeDetector.onPlayerInfoPacket` wraps its body in try/catch and reports via `ClientErrors`.
+
+### GUI
+- `TerminalScreen`: `moduleManager` null guards on setModule/bind/hud/panic/status; backspace is
+  codepoint-safe. `HudEditorScreen`: picker clicks bound to visible rows; the remove button's
+  hit area matches its drawn rect outside the widget band.
+
+### Movement / player
+- `WaterWalk`: sprint ownership tied to player/level/contact and cleared on contact loss;
+  `AutoTotem` waits on `Stealth.rotatedThisTick()`; `CartGrabber` cooldown skips exactly N ticks;
+  `NoFall` ground probe includes this tick's horizontal delta; `InvManager` resets its cooldown
+  on player/world change and disable.
+
+### Injector
+- `InjectorFrame`: `InvalidPathException`-safe path parsing (prefs fall back to the default jar),
+  worker bodies wrapped so `busy`/`fetching` always reset, early `attachTarget` returns finish the
+  operation, ESC in the process filter is consumed, staleness check moved into the worker,
+  `CaptureHider` released before window disposal.
+- `RemoteClient`/`ClientJar`: malformed `update.json` rejected with `IOException`; bounded
+  metadata reads (1 MiB) and bounded inner-jar copy (64 MiB).
+- `injector/agent`: `HookTransformer` probes the target loader only (no system-loader fallback);
+  `RuntimePatcher.patch()` returns a `PatchSummary` and `ClientAgent` reports partial installs;
+  `Relay` closes sockets/writers on failure; `JarFile` handles closed on append failure;
+  interruption/cancellation cancels the initializer; direct `URLClassLoader` only; nested jar
+  collection is bounded (size/count/depth/seen digests) and validated before the main jar is
+  appended.
+
+Verification after round 16:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r16e.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL (injector-r16a.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r16a.log)
+```
+
+Known residual (design note, not changed): `Speed` and the survival `Flight` branch run at
+`Minecraft.tick` TAIL, so the written velocity is consumed next tick alongside vanilla WASD
+acceleration; effective speed can exceed the module ceiling. `WaterWalk` still lifts only to
+the surface of the fluid block at the feet in multi-block water. `Flight` reads `mc.options`
+without a null guard in its key path.

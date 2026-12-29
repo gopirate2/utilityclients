@@ -10,11 +10,7 @@ import com.sun.jna.Pointer;
 import com.sun.jna.Structure;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL12;
-import org.lwjgl.opengl.GL30;
 
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -119,17 +115,8 @@ public final class ScreenBypass {
     private static volatile String screenDiagnostic = "not needed";
     private static volatile long lastOverlayAssert;
 
-    /** Set once the deferral fails its own read-back test. */
-    private static volatile boolean deferralBroken;
-    private static volatile boolean deferralVerified;
     private static volatile String lastDiagnostic = "none";
     private static volatile String lastCaptureName = "";
-
-    private static int framebuffer;
-    private static int colourTexture;
-    private static int targetWidth;
-    private static int targetHeight;
-    private static int previousFramebuffer;
 
     private ScreenBypass() {
     }
@@ -192,12 +179,22 @@ public final class ScreenBypass {
                     || overlayFallback);
 
         if (wholeWindow) {
+            // The whole-window exclusion supersedes the menu-only affinity: drop any
+            // stale menu tracking so it cannot release the whole-window exclusion.
+            if (screenExcluded) {
+                long menuHwnd = CaptureGuard.hwndOf(mc.getWindow());
+                if (menuHwnd != 0L) CaptureGuard.release(menuHwnd);
+                screenExcluded = false;
+            }
+            screenDiagnostic = "whole-window mode";
             clearOverlay();
             if (!capture) {
                 if (exclusionApplied) applyExclusion(mc, false);
                 return;
             }
-            if (!exclusionApplied || now - lastExclusionAttempt >= SCAN_INTERVAL_MS) {
+            // Time-gated only: gating on !exclusionApplied retried every tick after a
+            // refusal, turning the scan interval into a per-tick native call.
+            if (now - lastExclusionAttempt >= SCAN_INTERVAL_MS) {
                 lastExclusionAttempt = now;
                 applyExclusion(mc, true);
             }
@@ -244,11 +241,6 @@ public final class ScreenBypass {
             if (exclusionApplied) applyExclusion(mc, false);
         }
 
-        // A half-second of capture is enough to prove or disprove the deferral.
-        if (!deferralVerified && StealthNative.ready() && captureActive()) {
-            verifyDeferral();
-        }
-
         // Menus are deliberately NOT closed here. They used to be, and with a
         // capture process running permanently (Discord in the tray is enough) that
         // made the click GUI and the terminal close themselves the instant they
@@ -286,7 +278,7 @@ public final class ScreenBypass {
             screenDiagnostic = "window exclusion unavailable on this platform";
             return;
         }
-        if (screenExcluded && now - lastScreenAttempt < SCAN_INTERVAL_MS) return;
+        if (now - lastScreenAttempt < SCAN_INTERVAL_MS) return;
 
         long hwnd = CaptureGuard.hwndOf(mc.getWindow());
         if (hwnd == 0L) {
@@ -389,12 +381,6 @@ public final class ScreenBypass {
         HudRenderer.render(graphics);
     }
 
-    private static boolean canDefer() {
-        return StealthConfig.get().screenBypass()
-                && StealthNative.ready()
-                && !deferralBroken;
-    }
-
     private static void clearOverlay() {
         HudOverlay.hide();
     }
@@ -460,7 +446,9 @@ public final class ScreenBypass {
     }
 
     public static boolean deferralUsable() {
-        return StealthNative.ready() && !deferralBroken;
+        // The off-screen framebuffer deferral was removed: the extractor pipeline
+        // submits draws after the binding is restored, so it could not defer.
+        return false;
     }
 
     public static String diagnostic() {
@@ -473,6 +461,7 @@ public final class ScreenBypass {
 
     /** Flips the whole layer: every client overlay disappears on the next frame. */
     public static void togglePanic() {
+        if (released) return;
         panicHidden = !panicHidden;
         StealthNative.setEnabled(!panicHidden);
         if (panicHidden) clearOverlay();
@@ -527,7 +516,6 @@ public final class ScreenBypass {
         screenExcluded = false;
         exclusionMode = CaptureGuard.Outcome.REFUSED;
         panicHidden = true;
-        destroyTarget();
         clearOverlay();
         lastDiagnostic = "released";
         LogManager.log("INFO", "stealth layer released, native removed", null);
@@ -680,138 +668,5 @@ public final class ScreenBypass {
         int cut = Math.max(command.lastIndexOf('/'), command.lastIndexOf('\\'));
         String name = cut >= 0 ? command.substring(cut + 1) : command;
         return name.toLowerCase(Locale.ROOT);
-    }
-
-    // ---- deferred overlay (native front-buffer draw) ----
-
-    /**
-     * Binds a fresh colour-only framebuffer sized to the window.
-     *
-     * @return false when the GL call failed; the caller then draws nothing
-     */
-    private static boolean beginOffscreen() {
-        try {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc.getWindow() == null) return false;
-
-            int width = mc.getWindow().getWidth();
-            int height = mc.getWindow().getHeight();
-            if (width <= 0 || height <= 0) return false;
-
-            if (!ensureTarget(width, height)) return false;
-
-            previousFramebuffer = GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING);
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
-            GL11.glViewport(0, 0, width, height);
-            GL11.glClearColor(0f, 0f, 0f, 0f);
-            GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
-            return true;
-        } catch (Throwable failure) {
-            LogManager.log("WARN", "offscreen bind failed", failure);
-            return false;
-        }
-    }
-
-    private static void endOffscreen() {
-        try {
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFramebuffer);
-            Minecraft mc = Minecraft.getInstance();
-            if (mc.getWindow() != null) {
-                GL11.glViewport(0, 0, mc.getWindow().getWidth(), mc.getWindow().getHeight());
-            }
-            StealthNative.setOverlay(colourTexture, targetWidth, targetHeight);
-        } catch (Throwable failure) {
-            LogManager.log("WARN", "offscreen release failed", failure);
-        }
-    }
-
-    /**
-     * Reads a small patch of the overlay texture back.
-     *
-     * <p>Empty means the GUI pipeline submitted the HUD to the real back buffer
-     * after this class had already restored the binding — the deferral cannot
-     * work in this build, and drawing normally during a capture would leak the
-     * HUD. In that case the deferral is disabled and suppression takes over.
-     */
-    private static void verifyDeferral() {
-        if (framebuffer == 0 || colourTexture == 0) return;
-        try {
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
-            int size = 32;
-            ByteBuffer pixels = ByteBuffer.allocateDirect(size * size * 4);
-            GL11.glReadPixels(Math.max(0, targetWidth / 2 - size / 2),
-                    Math.max(0, targetHeight / 2 - size / 2),
-                    size, size, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFramebuffer);
-
-            boolean wrote = false;
-            for (int i = 3; i < pixels.capacity(); i += 4) {
-                if ((pixels.get(i) & 0xFF) != 0) {
-                    wrote = true;
-                    break;
-                }
-            }
-            deferralVerified = true;
-            if (!wrote) {
-                deferralBroken = true;
-                lastDiagnostic = "deferral produced an empty texture; suppressed instead";
-                LogManager.log("WARN", lastDiagnostic, null);
-            } else {
-                lastDiagnostic = "deferral verified";
-            }
-        } catch (Throwable failure) {
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFramebuffer);
-            lastDiagnostic = "deferral read-back failed";
-            deferralBroken = true;
-            LogManager.log("WARN", lastDiagnostic, failure);
-        }
-    }
-
-    private static boolean ensureTarget(int width, int height) {
-        if (framebuffer != 0 && width == targetWidth && height == targetHeight) return true;
-        destroyTarget();
-
-        int fbo = GL30.glGenFramebuffers();
-        int texture = GL11.glGenTextures();
-        if (fbo == 0 || texture == 0) return false;
-
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA8, width, height, 0,
-                GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (java.nio.ByteBuffer) null);
-
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
-        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0,
-                GL11.GL_TEXTURE_2D, texture, 0);
-        int status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-
-        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
-            GL30.glDeleteFramebuffers(fbo);
-            GL11.glDeleteTextures(texture);
-            LogManager.log("WARN", "offscreen framebuffer incomplete: 0x"
-                    + Integer.toHexString(status), null);
-            return false;
-        }
-
-        framebuffer = fbo;
-        colourTexture = texture;
-        targetWidth = width;
-        targetHeight = height;
-        return true;
-    }
-
-    private static void destroyTarget() {
-        if (framebuffer != 0) {
-            GL30.glDeleteFramebuffers(framebuffer);
-            framebuffer = 0;
-        }
-        if (colourTexture != 0) {
-            GL11.glDeleteTextures(colourTexture);
-            colourTexture = 0;
-        }
     }
 }

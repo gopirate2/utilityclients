@@ -23,9 +23,12 @@ public final class LungeSwap extends Module {
     private final DoubleSetting missChance = new DoubleSetting("missChance", "Chance to make an empty swing instead of a Lunge stab (%)", 0, 0, 100);
     private final BoolSetting sendChatFeedback = new BoolSetting("sendChatFeedback", "Send Chat Feedback: show missing-item feedback in local chat", false);
     private int fastSlot = -1, spearSlot = -1, returnTicks, ticks, expectedSlot = -1, readyTick = -1;
+    /** Slot that was selected when armed; restored after the stab when it differs. */
+    private int originalSlot = -1;
     private boolean pending;
     private boolean missCycle;
     private net.minecraft.client.player.LocalPlayer owner;
+    private int lastFailureNotifyTick = -1;
 
     public LungeSwap() {
         super("LungeSwap", "Charges with fast-hand attributes, swaps to a Lunge spear, stabs, and returns.", Category.COMBAT);
@@ -38,7 +41,10 @@ public final class LungeSwap extends Module {
             arm(Minecraft.getInstance());
     }
 
-    public boolean arm(Minecraft mc) {
+    public boolean arm(Minecraft mc) { return arm(mc, true); }
+
+    /** The auto path passes {@code manual = false} so missing-item noise stays throttled. */
+    public boolean arm(Minecraft mc, boolean manual) {
         if (!isEnabled() || pending || returnTicks > 0 || mc == null || mc.player == null || mc.level == null
                 || mc.gameMode == null || mc.gui.screen() != null || mc.isPaused()
                 || !com.baggute.cheatclient.util.PhysicalInput.focused(mc)) return false;
@@ -51,14 +57,20 @@ public final class LungeSwap extends Module {
             if (spear < 0 && isLungeSpear(stack, mc)) spear = i;
         }
         if (fast < 0 || spear < 0) {
-            String message = "[LungeSwap] Put a Lunge level " + minLunge.get()
-                    + "+ spear and a fast item or empty slot in your hotbar.";
-            com.baggute.cheatclient.module.misc.Notifications.push(message, false);
-            if (sendChatFeedback.get()) com.baggute.cheatclient.util.ChatCommands.say(message, net.minecraft.ChatFormatting.RED);
+            // Auto retries every tick; notify at most once per 20 ticks there,
+            // while a manual key press always answers immediately.
+            int now = com.baggute.cheatclient.util.Stealth.tick();
+            if (manual || lastFailureNotifyTick < 0 || now - lastFailureNotifyTick > 20) {
+                lastFailureNotifyTick = now;
+                String message = "[LungeSwap] Put a Lunge level " + minLunge.get()
+                        + "+ spear and a fast item or empty slot in your hotbar.";
+                com.baggute.cheatclient.module.misc.Notifications.push(message, false);
+                if (sendChatFeedback.get()) com.baggute.cheatclient.util.ChatCommands.say(message, net.minecraft.ChatFormatting.RED);
+            }
             return false;
         }
-        owner = mc.player; fastSlot = fast; spearSlot = spear; expectedSlot = selected;
-        readyTick = -1; ticks = 0; pending = true;
+        owner = mc.player; fastSlot = fast; spearSlot = spear; expectedSlot = selected; originalSlot = selected;
+        readyTick = -1; ticks = 0; pending = true; lastFailureNotifyTick = -1;
         missCycle = missChance.get() > 0 && java.util.concurrent.ThreadLocalRandom.current().nextDouble(100) < missChance.get();
         return true;
     }
@@ -70,11 +82,11 @@ public final class LungeSwap extends Module {
                 || !com.baggute.cheatclient.util.PhysicalInput.focused(mc)) { restore(mc); return; }
         if (returnTicks > 0) {
             if (--returnTicks > 0) return;
-            if (mc.player.getInventory().getSelectedSlot() == spearSlot) Stealth.restoreSlot(mc, fastSlot);
+            if (mc.player.getInventory().getSelectedSlot() == spearSlot) Stealth.restoreSlot(mc, restoreSlot());
             clear(); return;
         }
         if (!pending) {
-            if (auto.get() && mc.options.keyAttack.isDown()) arm(mc);
+            if (auto.get() && mc.options.keyAttack.isDown()) arm(mc, false);
             return;
         }
         if (++ticks > 60 || !isLungeSpear(mc.player.getInventory().getItem(spearSlot), mc)
@@ -84,6 +96,12 @@ public final class LungeSwap extends Module {
         if (selected != fastSlot && selected != spearSlot) {
             // Equipment needs one vanilla tick to acquire the fast item's attributes.
             // A busy arbiter is a deferral; keep retrying without overriding manual swaps.
+            if (Stealth.swapSlot(mc, fastSlot)) { expectedSlot = fastSlot; readyTick = ticks; }
+            return;
+        }
+        // Armed while the spear was already selected: the fast-hand stage never
+        // ran, so fetch the fast hand now instead of stabbing with readyTick < 0.
+        if (selected == spearSlot && readyTick < 0) {
             if (Stealth.swapSlot(mc, fastSlot)) { expectedSlot = fastSlot; readyTick = ticks; }
             return;
         }
@@ -158,11 +176,13 @@ public final class LungeSwap extends Module {
 
     private void restore(Minecraft mc) {
         if (owner == mc.player && fastSlot >= 0
-                && mc.player.getInventory().getSelectedSlot() == spearSlot) Stealth.restoreSlot(mc, fastSlot);
+                && mc.player.getInventory().getSelectedSlot() == spearSlot) Stealth.restoreSlot(mc, restoreSlot());
         clear();
     }
+    /** The slot the player had selected before arming (falls back to the fast hand). */
+    private int restoreSlot() { return originalSlot >= 0 ? originalSlot : fastSlot; }
     private void clear() {
-        pending = false; owner = null; fastSlot = spearSlot = expectedSlot = readyTick = -1;
+        pending = false; owner = null; fastSlot = spearSlot = expectedSlot = readyTick = originalSlot = -1;
         returnTicks = ticks = 0; missCycle = false;
     }
     @Override protected void onEnable() { clear(); }

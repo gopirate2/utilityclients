@@ -82,8 +82,11 @@ public final class HudOverlay {
     private static final int PANEL = 0xFF0E1319;
 
     private static Pointer hwnd;
+    private static Pointer classInstance;
+    private static boolean classRegistered;
     private static Pointer memoryDc;
     private static Pointer bitmap;
+    private static Pointer previousBitmap;
     private static Pointer bits;
     private static int width;
     private static int height;
@@ -136,17 +139,15 @@ public final class HudOverlay {
             lastError = "not on Windows";
             return false;
         }
-        if (hwnd == null) {
-            // A failed creation is retried on a timer, not every tick: the tick loop
-            // calls show() twenty times a second and a broken platform would write
-            // twenty stack traces a second into the log.
-            long now = System.currentTimeMillis();
-            if (failed && now - lastShowAttempt < 5_000L) return false;
-            lastShowAttempt = now;
-            if (!create()) {
-                failed = true;
-                return false;
-            }
+        // Failed creation and failed exclusion share one timer: the tick loop calls
+        // show() twenty times a second, so a window that cannot be excluded must not
+        // be hit with a native affinity call every tick.
+        long now = System.currentTimeMillis();
+        if (failed && now - lastShowAttempt < 5_000L) return false;
+        lastShowAttempt = now;
+        if (hwnd == null && !create()) {
+            failed = true;
+            return false;
         }
         if (!excluded && !CaptureGuard.applyToHwnd(Pointer.nativeValue(hwnd),
                 WDA_EXCLUDEFROMCAPTURE)) {
@@ -187,28 +188,18 @@ public final class HudOverlay {
         }
     }
 
-    /** Destroys the window and frees the GDI objects. Call on shutdown. */
+    /** Destroys the window, unregisters its class and frees the GDI objects. Call on shutdown. */
     public static synchronized void shutdown() {
         if (hwnd != null) {
             User32.INSTANCE.DestroyWindow(hwnd);
             hwnd = null;
         }
-        if (memoryDc != null) {
-            Gdi32.INSTANCE.DeleteDC(memoryDc);
-            memoryDc = null;
+        if (classRegistered && User32.INSTANCE.UnregisterClassW(
+                new com.sun.jna.WString(CLASS_NAME), classInstance)) {
+            classRegistered = false;
+            classInstance = null;
         }
-        if (bitmap != null) {
-            Gdi32.INSTANCE.DeleteObject(bitmap);
-            bitmap = null;
-        }
-        memoryDc = null;
-        bitmap = null;
-        bits = null;
-        image = null;
-        graphics = null;
-        pixels = null;
-        width = 0;
-        height = 0;
+        releaseSurface();
         shown = false;
         excluded = false;
         rectangles.clear();
@@ -421,30 +412,34 @@ public final class HudOverlay {
 
     private static synchronized boolean create() {
         try {
-            WndProc proc = (h, msg, wParam, lParam) ->
-                    User32.INSTANCE.DefWindowProcW(h, msg, wParam, lParam);
-
-            WndClassEx wc = new WndClassEx();
-            wc.cbSize = wc.size();
-            wc.lpfnWndProc = proc;
             // GetModuleHandleW lives in kernel32, not user32. Declaring it on the
             // user32 binding made every overlay creation throw UnsatisfiedLinkError
             // before RegisterClassExW ran, so the HUD window never existed and the
             // guard suppressed the in-game HUD as well.
-            wc.hInstance = Kernel32.INSTANCE.GetModuleHandleW(null);
-            wc.lpszClassName = new com.sun.jna.WString(CLASS_NAME);
-            if (User32.INSTANCE.RegisterClassExW(wc) == 0 && Native.getLastError() != 1410) {
-                lastError = "RegisterClassExW failed: " + Native.getLastError();
-                return false;
+            Pointer instance = Kernel32.INSTANCE.GetModuleHandleW(null);
+            if (!classRegistered) {
+                WndClassEx wc = new WndClassEx();
+                wc.cbSize = wc.size();
+                wc.lpfnWndProc = PROC;
+                wc.hInstance = instance;
+                wc.lpszClassName = new com.sun.jna.WString(CLASS_NAME);
+                if (User32.INSTANCE.RegisterClassExW(wc) == 0) {
+                    int error = Native.getLastError();
+                    if (error != 1410) {
+                        lastError = "RegisterClassExW failed: " + error;
+                        return false;
+                    }
+                }
+                classInstance = instance;
+                classRegistered = true;
             }
-            PROC = proc;
 
             // No WS_EX_LAYERED: see the class comment. A layered window cannot be
             // excluded from capture, and an overlay that is not excluded is a leak.
             Pointer handle = User32.INSTANCE.CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     new com.sun.jna.WString(CLASS_NAME), new com.sun.jna.WString("UtilityClient"), WS_POPUP, 0, 0, 1, 1,
-                    null, null, wc.hInstance, null);
+                    null, null, instance, null);
             if (handle == null) {
                 lastError = "CreateWindowExW failed";
                 return false;
@@ -459,8 +454,13 @@ public final class HudOverlay {
         }
     }
 
-    /** Keeps the callback reachable; JNA collects a callback nobody references. */
-    private static WndProc PROC;
+    /**
+     * One callback for the process lifetime. JNA collects a callback nobody
+     * references, and a class already registered stays registered on 1410, so its
+     * original lpfnWndProc must remain the same strongly referenced object.
+     */
+    private static final WndProc PROC = (h, msg, wParam, lParam) ->
+            User32.INSTANCE.DefWindowProcW(h, msg, wParam, lParam);
 
     /** Builds the visible region from the widget panels painted this frame. */
     private static void applyRegion() {
@@ -500,10 +500,20 @@ public final class HudOverlay {
         }
     }
 
-    private static boolean ensureSurface(int w, int h) {
-        if (w == width && h == height && memoryDc != null) return true;
-
+    /**
+     * Restores the DC's original bitmap before deleting the DIB (a selected bitmap
+     * cannot be freed) and disposes the old image's Graphics2D.
+     */
+    private static void releaseSurface() {
+        if (graphics != null) {
+            graphics.dispose();
+            graphics = null;
+        }
         if (memoryDc != null) {
+            if (previousBitmap != null) {
+                Gdi32.INSTANCE.SelectObject(memoryDc, previousBitmap);
+                previousBitmap = null;
+            }
             Gdi32.INSTANCE.DeleteDC(memoryDc);
             memoryDc = null;
         }
@@ -511,6 +521,18 @@ public final class HudOverlay {
             Gdi32.INSTANCE.DeleteObject(bitmap);
             bitmap = null;
         }
+        bits = null;
+        image = null;
+        pixels = null;
+        width = 0;
+        height = 0;
+    }
+
+    private static boolean ensureSurface(int w, int h) {
+        if (w == width && h == height && memoryDc != null && bitmap != null
+                && graphics != null) return true;
+
+        releaseSurface();
 
         Pointer screen = User32.INSTANCE.GetDC(null);
         if (screen == null) return false;
@@ -531,9 +553,12 @@ public final class HudOverlay {
             Pointer[] outBits = new Pointer[1];
             bitmap = Gdi32.INSTANCE.CreateDIBSection(memoryDc, info, DIB_RGB_COLORS,
                     outBits, null, 0);
-            if (bitmap == null || outBits[0] == null) return false;
+            if (bitmap == null || outBits[0] == null) {
+                releaseSurface();
+                return false;
+            }
             bits = outBits[0];
-            Gdi32.INSTANCE.SelectObject(memoryDc, bitmap);
+            previousBitmap = Gdi32.INSTANCE.SelectObject(memoryDc, bitmap);
         } finally {
             User32.INSTANCE.ReleaseDC(null, screen);
         }
@@ -579,12 +604,12 @@ public final class HudOverlay {
     }
 
     /** Native handle of the overlay window, 0 when it does not exist. */
-    public static long hwndValue() {
+    public static synchronized long hwndValue() {
         return hwnd == null ? 0L : Pointer.nativeValue(hwnd);
     }
 
     /** Live display affinity of the overlay window, or -1 when unreadable. */
-    public static int affinity() {
+    public static synchronized int affinity() {
         return hwnd == null ? -1 : CaptureGuard.readAffinity(Pointer.nativeValue(hwnd));
     }
 
@@ -656,6 +681,8 @@ public final class HudOverlay {
                 Collections.singletonMap(Library.OPTION_STRING_ENCODING, "UTF-16LE"));
 
         int RegisterClassExW(WndClassEx wc);
+
+        boolean UnregisterClassW(com.sun.jna.WString className, Pointer instance);
 
         Pointer CreateWindowExW(int exStyle, com.sun.jna.WString className, com.sun.jna.WString windowName, int style,
                                 int x, int y, int width, int height, Pointer parent,

@@ -280,6 +280,11 @@ public final class StealthInitializer {
             return;
         }
         boolean released = CaptureGuard.release(hwnd);
+        if (!released && CaptureGuard.readAffinity(hwnd) != CaptureGuard.WDA_NONE) {
+            // The release was refused and the window is still excluded: keep the
+            // ownership state so the watchdog retries instead of orphaning it.
+            return;
+        }
         StealthConfig.get().setAffinityState(false, 0L);
         applied = false;
         if (released && !restoreLogged) {

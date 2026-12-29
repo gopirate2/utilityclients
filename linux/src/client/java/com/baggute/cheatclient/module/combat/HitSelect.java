@@ -78,7 +78,7 @@ public class HitSelect extends Module {
      * crosshair happens to sit on something else.
      */
     public static boolean shouldBlock(Minecraft mc, net.minecraft.world.entity.Entity target) {
-        if (UtilityClient.moduleManager == null || mc.player == null || target == null) return false;
+        if (UtilityClient.moduleManager == null || mc == null || mc.player == null || target == null) return false;
         Module module = UtilityClient.moduleManager.getByName("HitSelect");
         if (!(module instanceof HitSelect select) || !select.isEnabled()) return false;
         // Only withhold clicks aimed at an entity; never cancel vanilla mining.

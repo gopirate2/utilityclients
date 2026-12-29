@@ -153,9 +153,23 @@ public final class StreamProof extends Module {
 
     @Override
     public void onTick() {
+        if (UtilityClient.isUnloaded() || com.baggute.cheatclient.stealth.ScreenBypass.released()) {
+            // PanicHandler.fireRelease() tears the layer down for good; a tick that
+            // still lands afterwards must not re-apply an exclusion or keep a stale
+            // overlay fallback alive.
+            fallbackAllowed = false;
+            fallbackForced = false;
+            hiding = false;
+            overlayWanted = false;
+            excluded = false;
+            appliedWindow = -1L;
+            mode = CaptureGuard.Outcome.REFUSED;
+            verifyTicks = 0;
+            return;
+        }
         fallbackAllowed = excludeWindow.get() && hideWhenUnsupported.get();
         Minecraft mc = Minecraft.getInstance();
-        if (mc.getWindow() == null) return;
+        if (mc == null || mc.getWindow() == null) return;
 
         // The setting is the GUI-facing copy; stealth.json is what survives a
         // restart, so a change in one has to reach the other. Compare before
@@ -199,8 +213,9 @@ public final class StreamProof extends Module {
 
         // Refused: the game window is fully visible in the capture, so the HUD can
         // only be kept out of it by a second window that is excluded on its own.
-        // A startup refusal is latched and outranks the live recomputation.
-        overlayWanted = fallbackForced || (!excluded && hideWhenUnsupported.get());
+        // The startup latch only applies while the game window is not excluded, so a
+        // later successful apply drops the overlay instead of keeping it forced.
+        overlayWanted = !excluded && (fallbackForced || hideWhenUnsupported.get());
         // The world-space layers read this: with no exclusion in force they stop
         // drawing into the frame a recorder would see.
         hiding = overlayWanted;
@@ -215,6 +230,7 @@ public final class StreamProof extends Module {
         excluded = applied.hidden();
         appliedWindow = window;
         verifyTicks = 0;
+        if (applied.hidden()) clearOverlayFallback();
         // Published immediately: the rest of the client asks this file whether the
         // window is carrying an affinity, and a stale answer here is what let a
         // disabled module keep an exclusion running.
@@ -244,6 +260,12 @@ public final class StreamProof extends Module {
         long hwnd = glfw == 0L ? 0L : CaptureGuard.hwndOf(glfw);
         boolean released = hwnd != 0L && (com.baggute.cheatclient.stealth.ScreenBypass.gameExclusionRequested()
                 || CaptureGuard.release(hwnd));
+        // Ownership is only surrendered once the window is demonstrably clean: a
+        // missing handle or a failed call must keep the caches owned so the next
+        // tick retries rather than orphaning a live OS exclusion.
+        boolean clean = released
+                || (hwnd != 0L && CaptureGuard.readAffinity(hwnd) == CaptureGuard.WDA_NONE);
+        if (!clean) return;
 
         excluded = false;
         appliedWindow = -1L;

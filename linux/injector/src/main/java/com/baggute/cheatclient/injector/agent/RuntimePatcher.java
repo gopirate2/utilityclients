@@ -5,36 +5,69 @@ import org.objectweb.asm.tree.*;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Runtime counterparts for physics and SeedCracker hooks on already-loaded classes. */
 final class RuntimePatcher implements ClassFileTransformer {
     private static final String BRIDGE = "com/baggute/cheatclient/LateBridge";
     private static final String GAMEPLAY = "com/baggute/cheatclient/GameplayHooks";
+    private static final String CONTAINER = "com/baggute/cheatclient/ContainerMouseHooks";
     private static final Map<Instrumentation, RuntimePatcher> ACTIVE = new IdentityHashMap<>();
     private final ClassLoader gameLoader;
     private final boolean restricted;
 
     RuntimePatcher() { this.gameLoader = null; this.restricted = false; }
     private RuntimePatcher(ClassLoader gameLoader) { this.gameLoader = gameLoader; this.restricted = true; }
-    private static final Set<String> TARGETS = Set.of(
-            "net/minecraft/client/Minecraft",
-            "net/minecraft/world/entity/player/Player",
-            "net/minecraft/world/entity/Entity", "net/minecraft/world/entity/LivingEntity",
-            "net/minecraft/client/multiplayer/ClientPacketListener",
-            "net/minecraft/client/multiplayer/ClientLevel", "net/minecraft/client/player/LocalPlayer",
-            "net/minecraft/client/player/KeyboardInput", "net/minecraft/client/Camera",
-            "net/minecraft/client/renderer/LightmapRenderStateExtractor",
-            "net/minecraft/client/renderer/GameRenderer", "net/minecraft/client/MouseHandler",
-            "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen",
-            "net/minecraft/client/multiplayer/MultiPlayerGameMode");
 
-    static synchronized void patch(Instrumentation inst) {
+    /** Callbacks this patcher can emit per target class; the verification oracle. */
+    private static final Map<String, Set<String>> EXPECTED = Map.ofEntries(
+            Map.entry("net/minecraft/client/Minecraft", Set.of("beforeTick", "blockClick", "blockUse")),
+            Map.entry("net/minecraft/world/entity/player/Player", Set.of("entityRange")),
+            Map.entry("net/minecraft/world/entity/Entity", Set.of("scaleMotion", "turn")),
+            Map.entry("net/minecraft/world/entity/LivingEntity", Set.of("applyKnockback", "stepHeight")),
+            Map.entry("net/minecraft/client/multiplayer/ClientPacketListener",
+                    Set.of("flushMovement", "explosionImpulse", "onSeedChunk", "onSeedLogin",
+                            "onSeedRespawn", "delayMovement")),
+            Map.entry("net/minecraft/client/multiplayer/ClientLevel", Set.of("onSeedDisconnect")),
+            Map.entry("net/minecraft/client/player/LocalPlayer", Set.of("onSeedTick")),
+            Map.entry("net/minecraft/client/player/KeyboardInput", Set.of("freezeInput")),
+            Map.entry("net/minecraft/client/Camera", Set.of("cameraFov", "camera")),
+            Map.entry("net/minecraft/client/renderer/LightmapRenderStateExtractor", Set.of("lightmapOption")),
+            Map.entry("net/minecraft/client/renderer/GameRenderer", Set.of("hideHand")),
+            Map.entry("net/minecraft/client/MouseHandler", Set.of("lightmapOption", "scroll")),
+            Map.entry("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen", Set.of("handle")),
+            Map.entry("net/minecraft/client/multiplayer/MultiPlayerGameMode",
+                    Set.of("captureItemUse", "completeItemUse", "beginBowRelease", "endBowRelease",
+                            "afterAttack", "blockAttack")));
+    private static final Set<String> TARGETS = EXPECTED.keySet();
+
+    private final Map<String, Set<String>> verified = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> expected = new ConcurrentHashMap<>();
+    private final Set<String> failed = ConcurrentHashMap.newKeySet();
+    private final Set<String> startupWoven = ConcurrentHashMap.newKeySet();
+
+    /** Verified callbacks and per-class failures from one patch pass. */
+    record PatchSummary(int verified, List<String> failed, List<String> missing) {
+        boolean complete() { return failed.isEmpty() && missing.isEmpty(); }
+
+        String describe() {
+            StringBuilder text = new StringBuilder(verified + " runtime callback(s) verified");
+            if (!failed.isEmpty()) text.append("; failed: ").append(failed);
+            if (!missing.isEmpty()) text.append("; missing: ").append(missing);
+            return text.toString();
+        }
+    }
+
+    static synchronized PatchSummary patch(Instrumentation inst) {
         if (!inst.isRetransformClassesSupported()) {
             Relay.log("runtime", "this JVM does not support runtime hooks");
-            return;
+            return new PatchSummary(0, List.of("JVM does not support retransformation"), List.of());
         }
         ClassLoader gameLoader = null;
         boolean found = false;
@@ -43,19 +76,62 @@ final class RuntimePatcher implements ClassFileTransformer {
                 gameLoader = type.getClassLoader(); found = true; break;
             }
         }
-        if (!found || !HookLinkage.ready(gameLoader)) return;
+        if (!found) {
+            Relay.log("runtime", "runtime hooks not installed: Minecraft is not loaded");
+            return new PatchSummary(0, List.of("net.minecraft.client.Minecraft not loaded"), List.of());
+        }
+        if (!HookLinkage.ready(gameLoader)) {
+            Relay.log("runtime", "runtime hooks not installed: hook linkage preflight failed");
+            return new PatchSummary(0, List.of("hook linkage preflight failed"), List.of());
+        }
         RuntimePatcher transformer = ACTIVE.get(inst);
         if (transformer == null) {
             transformer = new RuntimePatcher(gameLoader);
             inst.addTransformer(transformer, true);
             ACTIVE.put(inst, transformer);
         }
+        transformer.verified.clear();
+        transformer.expected.clear();
+        transformer.failed.clear();
+        transformer.startupWoven.clear();
+        Set<String> attempted = new LinkedHashSet<>();
+        Set<String> failures = new LinkedHashSet<>();
         for (Class<?> type : inst.getAllLoadedClasses()) {
-            if (type.getClassLoader() != gameLoader || !TARGETS.contains(type.getName().replace('.', '/'))
-                    || !inst.isModifiableClass(type)) continue;
+            String internal = type.getName().replace('.', '/');
+            if (type.getClassLoader() != gameLoader || !TARGETS.contains(internal)) continue;
+            if (!inst.isModifiableClass(type)) {
+                Relay.log("runtime", type.getName() + " is not modifiable");
+                failures.add(type.getName() + " (not modifiable)");
+                continue;
+            }
+            attempted.add(internal);
             try { inst.retransformClasses(type); }
-            catch (Throwable failure) { Relay.log("runtime", type.getName() + ": " + failure); }
+            catch (Throwable failure) {
+                Relay.log("runtime", type.getName() + ": " + failure);
+                failures.add(type.getName() + " (" + failure + ")");
+                transformer.verified.remove(internal);
+            }
         }
+        for (String name : transformer.failed) {
+            failures.add(name.replace('/', '.') + " (rewrite or linkage failed)");
+        }
+        List<String> missing = new ArrayList<>();
+        for (String name : attempted) {
+            if (transformer.failed.contains(name) || transformer.startupWoven.contains(name)) continue;
+            Set<String> want = transformer.expected.getOrDefault(name, Set.of());
+            Set<String> got = transformer.verified.getOrDefault(name, Set.of());
+            if (want.isEmpty() && got.isEmpty()) {
+                missing.add(name.replace('/', '.') + " (no hook sites found)");
+                continue;
+            }
+            for (String callback : want) {
+                if (!got.contains(callback)) missing.add(name.replace('/', '.') + "#" + callback);
+            }
+        }
+        int verifiedCount = transformer.verified.values().stream().mapToInt(Set::size).sum();
+        PatchSummary summary = new PatchSummary(verifiedCount, List.copyOf(failures), List.copyOf(missing));
+        Relay.log("runtime", summary.describe());
+        return summary;
     }
 
     @Override public byte[] transform(Module module, ClassLoader loader, String name,
@@ -63,9 +139,146 @@ final class RuntimePatcher implements ClassFileTransformer {
         if ((restricted && loader != gameLoader) || !TARGETS.contains(name == null ? "" : name)) return null;
         try {
             byte[] rewritten = rewrite(name, bytes);
-            return rewritten != null && HookLinkage.visible(loader, name, rewritten) ? rewritten : null;
+            if (rewritten == null) {
+                // Startup mixins already own this class, or its hook sites did not
+                // match; record both cases so patch() can tell them apart.
+                if (startupWoven(bytes)) startupWoven.add(name);
+                record(name, bytes, bytes);
+                return null;
+            }
+            if (!HookLinkage.visible(loader, name, rewritten)) {
+                verified.remove(name);
+                failed.add(name);
+                return null;
+            }
+            failed.remove(name);
+            startupWoven.remove(name);
+            record(name, bytes, rewritten);
+            return rewritten;
         }
-        catch (Throwable failure) { Relay.log("runtime", "hook failed: " + name + ": " + failure); return null; }
+        catch (Throwable failure) {
+            verified.remove(name);
+            failed.add(name);
+            Relay.log("runtime", "hook failed: " + name + ": " + failure);
+            return null;
+        }
+    }
+
+    /** Records callbacks present in the result and those the original class called for. */
+    private void record(String name, byte[] original, byte[] result) {
+        Set<String> want = expectedCallbacks(name, original);
+        if (want.isEmpty()) expected.remove(name); else expected.put(name, want);
+        Set<String> got = callbacksIn(name, result);
+        if (got.isEmpty()) verified.remove(name); else verified.put(name, got);
+    }
+
+    private static boolean startupWoven(byte[] bytes) {
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        return node.methods.stream().anyMatch(m -> m.name.contains("utilityclient$"));
+    }
+
+    /** Static hook calls actually present in the verified class bytes. */
+    private static Set<String> callbacksIn(String name, byte[] bytes) {
+        Set<String> allowed = EXPECTED.getOrDefault(name, Set.of());
+        Set<String> found = new LinkedHashSet<>();
+        if (allowed.isEmpty()) return found;
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        for (MethodNode method : node.methods) {
+            for (AbstractInsnNode instruction = method.instructions.getFirst(); instruction != null;
+                    instruction = instruction.getNext()) {
+                if (instruction instanceof MethodInsnNode call && call.getOpcode() == Opcodes.INVOKESTATIC
+                        && (BRIDGE.equals(call.owner) || GAMEPLAY.equals(call.owner) || CONTAINER.equals(call.owner))
+                        && allowed.contains(call.name)) found.add(call.name);
+            }
+        }
+        return found;
+    }
+
+    /** Mirrors rewrite()'s site gates to predict which callbacks this class should get. */
+    private static Set<String> expectedCallbacks(String name, byte[] bytes) {
+        Set<String> want = new LinkedHashSet<>();
+        if (!EXPECTED.containsKey(name)) return want;
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        for (MethodNode method : node.methods) {
+            if (name.endsWith("/Camera") && method.name.equals("calculateFov") && method.desc.equals("(F)F")
+                    && !hasHook(method, GAMEPLAY, "cameraFov")) want.add("cameraFov");
+            if (name.endsWith("/MouseHandler") && method.name.equals("turnPlayer")
+                    && !hasHook(method, GAMEPLAY, "lightmapOption")) want.add("lightmapOption");
+            if (name.equals("net/minecraft/client/Minecraft") && method.name.equals("tick")
+                    && method.desc.equals("()V") && !hasHook(method, GAMEPLAY, "beforeTick")) want.add("beforeTick");
+            if (name.equals("net/minecraft/world/entity/player/Player")
+                    && method.name.equals("entityInteractionRange") && method.desc.equals("()D")
+                    && !hasHook(method, GAMEPLAY, "entityRange")) want.add("entityRange");
+            if (name.equals("net/minecraft/client/Minecraft")
+                    && ((method.name.equals("startAttack") && method.desc.equals("()Z"))
+                        || (method.name.equals("continueAttack") && method.desc.equals("(Z)V")))
+                    && !hasHook(method, GAMEPLAY, "blockClick")) want.add("blockClick");
+            if (name.equals("net/minecraft/client/Minecraft") && method.name.equals("startUseItem")
+                    && method.desc.equals("()V") && !hasHook(method, GAMEPLAY, "blockUse")) want.add("blockUse");
+            if (name.endsWith("/MultiPlayerGameMode") && method.name.equals("useItem")
+                    && method.desc.equals("(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;")) {
+                if (!hasHook(method, BRIDGE, "captureItemUse")) want.add("captureItemUse");
+                if (!hasHook(method, BRIDGE, "completeItemUse")) want.add("completeItemUse");
+            }
+            if (name.endsWith("/MultiPlayerGameMode") && method.name.equals("releaseUsingItem")
+                    && method.desc.equals("(Lnet/minecraft/world/entity/player/Player;)V")) {
+                if (!hasHook(method, GAMEPLAY, "beginBowRelease")) want.add("beginBowRelease");
+                if (!hasHook(method, GAMEPLAY, "endBowRelease")) want.add("endBowRelease");
+            }
+            if (name.endsWith("/Entity") && method.name.equals("lerpMotion")
+                    && method.desc.equals("(Lnet/minecraft/world/phys/Vec3;)V")
+                    && !hasHook(method, BRIDGE, "scaleMotion")) want.add("scaleMotion");
+            if (name.endsWith("/LivingEntity") && method.name.equals("knockback")
+                    && !hasHook(method, BRIDGE, "applyKnockback")) want.add("applyKnockback");
+            if (name.endsWith("/ClientPacketListener")) {
+                if (Set.of("handleEntityPositionSync", "handleTeleportEntity", "handleRemoveEntities").contains(method.name)
+                        && !hasHook(method, BRIDGE, "flushMovement")) want.add("flushMovement");
+                if (method.name.equals("handleExplosion") && !hasHook(method, BRIDGE, "explosionImpulse"))
+                    want.add("explosionImpulse");
+                String hook = switch (method.name) {
+                    case "handleLevelChunkWithLight" -> "onSeedChunk";
+                    case "handleLogin" -> "onSeedLogin";
+                    case "handleRespawn" -> "onSeedRespawn";
+                    default -> null;
+                };
+                if (hook != null && Type.getArgumentTypes(method.desc).length == 1
+                        && !hasHook(method, BRIDGE, hook)) want.add(hook);
+                if (method.name.equals("handleMoveEntity")
+                        && method.desc.equals("(Lnet/minecraft/network/protocol/game/ClientboundMoveEntityPacket;)V")
+                        && !hasHook(method, BRIDGE, "delayMovement")) want.add("delayMovement");
+            }
+            if (name.endsWith("/LocalPlayer") && method.name.equals("tick") && method.desc.equals("()V")
+                    && !hasHook(method, BRIDGE, "onSeedTick")) want.add("onSeedTick");
+            if (name.endsWith("/ClientLevel") && method.name.equals("disconnect")
+                    && !hasHook(method, BRIDGE, "onSeedDisconnect")) want.add("onSeedDisconnect");
+            if (name.endsWith("/KeyboardInput") && method.name.equals("tick") && method.desc.equals("()V")
+                    && !hasHook(method, GAMEPLAY, "freezeInput")) want.add("freezeInput");
+            if (name.endsWith("/Camera") && method.name.equals("update")
+                    && !hasHook(method, GAMEPLAY, "camera")) want.add("camera");
+            if (name.endsWith("/LivingEntity") && method.name.equals("maxUpStep") && method.desc.equals("()F")
+                    && !hasHook(method, GAMEPLAY, "stepHeight")) want.add("stepHeight");
+            if (name.endsWith("/LightmapRenderStateExtractor") && method.name.equals("extract")
+                    && !hasHook(method, GAMEPLAY, "lightmapOption")) want.add("lightmapOption");
+            if (name.endsWith("/GameRenderer") && method.name.equals("renderItemInHand")
+                    && !hasHook(method, GAMEPLAY, "hideHand")) want.add("hideHand");
+            if (name.endsWith("/MouseHandler") && method.name.equals("onScroll") && method.desc.equals("(JDD)V")
+                    && !hasHook(method, GAMEPLAY, "scroll")) want.add("scroll");
+            if (name.endsWith("/MultiPlayerGameMode") && method.name.equals("attack")
+                    && method.desc.equals("(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;)V")) {
+                if (!hasHook(method, GAMEPLAY, "afterAttack")) want.add("afterAttack");
+                if (!hasHook(method, GAMEPLAY, "blockAttack")) want.add("blockAttack");
+            }
+            if (name.endsWith("/AbstractContainerScreen")
+                    && Set.of("mouseClicked", "mouseDragged", "mouseReleased").contains(method.name)
+                    && method.desc.startsWith("(Lnet/minecraft/client/input/MouseButtonEvent;")
+                    && !hasHook(method, CONTAINER, "handle")) want.add("handle");
+            if (name.endsWith("/Entity") && method.name.equals("turn") && method.desc.equals("(DD)V")
+                    && !hasHook(method, GAMEPLAY, "turn")) want.add("turn");
+        }
+        return want;
     }
 
     static byte[] rewrite(String name, byte[] bytes) {

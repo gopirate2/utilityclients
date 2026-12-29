@@ -60,9 +60,11 @@ final class HookTransformer implements ClassFileTransformer {
      * as "is it on a classpath somewhere".
      */
     static boolean payloadVisible(ClassLoader loader) {
-        ClassLoader probe = loader != null ? loader : ClassLoader.getSystemClassLoader();
         try {
-            Class.forName(HOOKS_CLASS, false, probe);
+            // Probe through the target's own loader (bootstrap when null). Falling
+            // back to the system loader would accept a bootstrap class that cannot
+            // see AgentHooks and turn the hook into a NoClassDefFoundError.
+            Class.forName(HOOKS_CLASS, false, loader);
             return true;
         } catch (Throwable failure) {
             return false;

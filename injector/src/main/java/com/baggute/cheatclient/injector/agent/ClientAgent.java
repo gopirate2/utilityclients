@@ -96,6 +96,7 @@ public final class ClientAgent {
             // 2. The client mod itself, into the game's classloader.
             String modJar = options.get("mod");
             boolean modLoaded = false;
+            String runtimeProblem = null;
             if (modJar != null && !modJar.isBlank()) {
                 Relay.log("agent", com.baggute.cheatclient.injector.ClientIntegrity.verify(java.nio.file.Path.of(modJar), options.get("clientSha256")).summary());
                 // Anything loaded here is late by definition: the game is already
@@ -117,13 +118,21 @@ public final class ClientAgent {
                     Relay.stage("FAILED", "Client disabled: required game hooks unavailable: " + BridgePatcher.missing(inst));
                     return;
                 }
-                RuntimePatcher.patch(inst);
+                RuntimePatcher.PatchSummary runtime = RuntimePatcher.patch(inst);
+                if (!runtime.complete()) {
+                    runtimeProblem = runtime.describe();
+                    Relay.log("agent", "partial runtime hook installation: " + runtimeProblem);
+                }
             } else if ("true".equals(options.get("bridge"))
                     || "true".equals(System.getProperty("utilityclient.bridge"))) {
                 // Testing path: run the bridge patcher with no client loaded, so the
                 // bytecode edit can be exercised against a stub target.
                 BridgePatcher.patch(inst);
-                RuntimePatcher.patch(inst);
+                RuntimePatcher.PatchSummary runtime = RuntimePatcher.patch(inst);
+                if (!runtime.complete()) {
+                    runtimeProblem = runtime.describe();
+                    Relay.log("agent", "partial runtime hook installation: " + runtimeProblem);
+                }
             }
 
             // 3. Extra jars on the system classpath, then an optional entry point.
@@ -150,7 +159,9 @@ public final class ClientAgent {
                         + "to load it into the running game");
             }
             Relay.log("agent", "done");
-            if (modJar == null || modJar.isBlank()) {
+            if (runtimeProblem != null) {
+                Relay.stage("FAILED", "Incomplete runtime hooks: " + runtimeProblem);
+            } else if (modJar == null || modJar.isBlank()) {
                 Relay.stage("AGENT_LOADED", "Agent loaded; no client JAR selected");
             } else if (modLoaded) {
                 Relay.stage("READY", "Client initialized in PID " + ProcessHandle.current().pid()
@@ -211,13 +222,18 @@ public final class ClientAgent {
             Relay.log("agent", "extra jar not found: " + path);
             return;
         }
+        JarFile jar = null;
         try {
-            // Deliberately not closed: the JVM keeps reading classes out of it.
-            inst.appendToSystemClassLoaderSearch(new JarFile(file));
+            jar = new JarFile(file);
+            // On success the JVM keeps reading classes out of this handle, so it is
+            // deliberately left open; only a failed append gives it back.
+            inst.appendToSystemClassLoaderSearch(jar);
+            jar = null;
             Relay.log("agent", "appended to system classpath: " + file.getAbsolutePath());
             Relay.log("agent", "note: Fabric's Knot ignores system-path jars, so the game "
                     + "will not see these classes; --mod is the flag that works there");
         } catch (Throwable failure) {
+            if (jar != null) try { jar.close(); } catch (Throwable ignored) { }
             Relay.log("agent", "could not append " + path + ": " + failure);
         }
     }
@@ -384,6 +400,7 @@ public final class ClientAgent {
             return false;
         }
 
+        JarFile jar = null;
         try (InputStream source = in) {
             byte[] payload = source.readAllBytes();
             String digest = java.util.HexFormat.of().formatHex(
@@ -413,12 +430,14 @@ public final class ClientAgent {
             }
             // Not closed on purpose: classes may be read from it lazily, for as long
             // as the game runs. The temp file is cleaned up by the OS.
-            JarFile jar = new JarFile(cached.toFile());
+            jar = new JarFile(cached.toFile());
             inst.appendToBootstrapClassLoaderSearch(jar);
+            jar = null;
             INSTALLED_PAYLOADS.add(digest);
             Relay.log("agent", "hook payload on the bootstrap loader: " + cached);
             return true;
         } catch (Throwable failure) {
+            if (jar != null) try { jar.close(); } catch (Throwable ignored) { }
             Relay.log("agent", "could not install the hook payload: " + failure);
             return false;
         }

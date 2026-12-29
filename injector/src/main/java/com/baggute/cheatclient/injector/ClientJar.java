@@ -21,6 +21,9 @@ import java.util.zip.ZipFile;
  */
 public record ClientJar(Path path, long bytes, String version, String digest) {
 
+    /** Upper bound on metadata entries read while identifying a jar. */
+    private static final int METADATA_CAP = 1024 * 1024;
+
     public static ClientJar describe(Path path) {
         long size = 0;
         String version = "version unknown";
@@ -74,12 +77,13 @@ public record ClientJar(Path path, long bytes, String version, String digest) {
 
             ZipEntry entry = zip.getEntry("fabric.mod.json");
             if (entry == null) return "no fabric.mod.json";
+            String text;
             try (InputStream in = zip.getInputStream(entry)) {
-                JsonObject root = JsonParser.parseString(
-                        new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
-                if (root.has("version") && !root.get("version").isJsonNull()) {
-                    return root.get("version").getAsString();
-                }
+                text = readCapped(in, "fabric.mod.json");
+            }
+            JsonObject root = JsonParser.parseString(text).getAsJsonObject();
+            if (root.has("version") && !root.get("version").isJsonNull()) {
+                return root.get("version").getAsString();
             }
         }
         return "version unknown";
@@ -100,7 +104,7 @@ public record ClientJar(Path path, long bytes, String version, String digest) {
 
         String text;
         try (InputStream in = zip.getInputStream(entry)) {
-            text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            text = readCapped(in, "META-INF/MANIFEST.MF");
         }
 
         StringBuilder unfolded = new StringBuilder(text.length());
@@ -121,6 +125,15 @@ public record ClientJar(Path path, long bytes, String version, String digest) {
             if (!value.isEmpty()) return value;
         }
         return "";
+    }
+
+    /** Reads one metadata entry, refusing anything over the cap instead of buffering it whole. */
+    private static String readCapped(InputStream in, String label) throws IOException {
+        byte[] bytes = in.readNBytes(METADATA_CAP + 1);
+        if (bytes.length > METADATA_CAP) {
+            throw new IOException(label + " exceeds " + METADATA_CAP + " bytes");
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static String sha256(Path path) throws Exception {

@@ -82,20 +82,25 @@ public abstract class Module {
         if (this.enabled == state) return;
         this.enabled = state;
         try {
-            if (state) onEnable();
-            else onDisable();
-        } catch (Throwable failure) {
-            // A failed enable must never leave an apparently active module.
-            // Cleanup may itself fail; keep the original cause and stay off.
-            this.enabled = false;
-            if (state) {
-                try { onDisable(); }
-                catch (Throwable cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
+            try {
+                if (state) onEnable();
+                else onDisable();
+            } catch (Throwable failure) {
+                // A failed enable must never leave an apparently active module.
+                // Cleanup may itself fail; keep the original cause and stay off.
+                this.enabled = false;
+                if (state) {
+                    try { onDisable(); }
+                    catch (Throwable cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
+                }
+                throw failure;
             }
-            throw failure;
+            if (notify && enabled == state) Notifications.push(name, state);
+        } finally {
+            // Forget the timing window for any transition that ends disabled,
+            // including one whose onDisable() threw.
+            if (!enabled) com.baggute.cheatclient.module.misc.ActionTiming.forget(this);
         }
-        if (notify && enabled == state) Notifications.push(name, state);
-        if (!enabled) com.baggute.cheatclient.module.misc.ActionTiming.forget(this);
     }
 
     // ---- hooks ----

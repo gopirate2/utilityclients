@@ -152,7 +152,7 @@ public class TerminalScreen extends Screen {
             return true;
         }
         if (key == GLFW.GLFW_KEY_BACKSPACE) {
-            if (!input.isEmpty()) input = input.substring(0, input.length() - 1);
+            if (!input.isEmpty()) input = input.substring(0, input.offsetByCodePoints(input.length(), -1));
             return true;
         }
         if (key == GLFW.GLFW_KEY_UP) {
@@ -269,6 +269,7 @@ public class TerminalScreen extends Screen {
 
     private void setModule(String command, String[] parts) {
         if (parts.length < 2) { say("usage: " + command + " <module>"); return; }
+        if (UtilityClient.moduleManager == null) { say("unavailable"); return; }
         Module module = UtilityClient.moduleManager.getByName(parts[1]);
         if (module == null) { say("no module named '" + parts[1] + "'"); return; }
         switch (command) {
@@ -281,6 +282,7 @@ public class TerminalScreen extends Screen {
 
     private void bind(String[] parts) {
         if (parts.length < 3) { say("usage: bind <module> <keycode>  (-1 clears)"); return; }
+        if (UtilityClient.moduleManager == null) { say("unavailable"); return; }
         Module module = UtilityClient.moduleManager.getByName(parts[1]);
         if (module == null) { say("no module named '" + parts[1] + "'"); return; }
         int code;
@@ -374,6 +376,7 @@ public class TerminalScreen extends Screen {
     }
 
     private void hud(String[] parts) {
+        if (UtilityClient.moduleManager == null) { say("unavailable"); return; }
         Hud hud = UtilityClient.moduleManager.getHud();
         if (hud == null) { say("hud unavailable"); return; }
         if (parts.length < 2) { say("usage: hud list|add <widget>|remove <widget>|reset"); return; }
@@ -426,6 +429,7 @@ public class TerminalScreen extends Screen {
     }
 
     private void panic() {
+        if (UtilityClient.moduleManager == null) { say("unavailable"); return; }
         int disabled = 0;
         for (Module module : UtilityClient.moduleManager.getModules()) {
             if (module.isEnabled()) {
@@ -550,6 +554,7 @@ public class TerminalScreen extends Screen {
 
     private void status() {
         say("loader: " + InjectorBridge.describe());
+        if (UtilityClient.moduleManager == null) { say("modules: unavailable"); return; }
         say("modules: " + UtilityClient.moduleManager.getModules().size());
         say("binds: " + UtilityClient.moduleManager.getBoundModules().size());
         Hud hud = UtilityClient.moduleManager.getHud();

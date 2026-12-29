@@ -73,6 +73,9 @@ public final class RemoteClient {
     /** Public repo the client is published to. No credentials, no per-user setup. */
     private static final String DEFAULT_REPO = "gopirate2/utilityclients";
 
+    /** Largest wrapped jar payload accepted out of a zip. */
+    private static final long INNER_JAR_CAP = 64L * 1024 * 1024;
+
     /**
      * Fallback tag only, used when the release list cannot be read (rate limit,
      * outage). Pinning this tag was the original bug: every release cut after
@@ -129,7 +132,12 @@ public final class RemoteClient {
             return new Result(null, "repo must look like owner/name", false);
         }
 
-        Path target = cacheDir().resolve("cheatclient.jar");
+        Path target;
+        try {
+            target = cacheDir().resolve("cheatclient.jar");
+        } catch (RuntimeException failure) {
+            return new Result(null, "cannot locate cache folder: " + describe(failure), false);
+        }
         try {
             Files.createDirectories(target.getParent());
         } catch (IOException failure) {
@@ -476,7 +484,7 @@ public final class RemoteClient {
                     if (chosen == null) throw new IOException(label + " is a zip with no jar inside");
                     innerName = chosen.getName();
                     try (InputStream in = zip.getInputStream(chosen)) {
-                        Files.copy(in, pending, StandardCopyOption.REPLACE_EXISTING);
+                        copyInnerJar(in, pending, label);
                     }
                 }
             }
@@ -487,6 +495,22 @@ public final class RemoteClient {
             return innerName == null ? "" : "unpacked " + innerName;
         } finally {
             Files.deleteIfExists(pending);
+        }
+    }
+
+    /** Streams one wrapped jar to disk, refusing to grow past {@link #INNER_JAR_CAP}. */
+    private static void copyInnerJar(InputStream in, Path target, String label) throws IOException {
+        try (java.io.OutputStream out = Files.newOutputStream(target)) {
+            byte[] buffer = new byte[64 * 1024];
+            long total = 0L;
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                total += count;
+                if (total > INNER_JAR_CAP) {
+                    throw new IOException(label + " inner jar exceeds 64 MiB");
+                }
+                out.write(buffer, 0, count);
+            }
         }
     }
 
@@ -508,12 +532,16 @@ public final class RemoteClient {
         try(var input=update.getInputStream(update.getEntry("update.json"))) {
             metadata=JsonParser.parseString(new String(input.readNBytes(65537),StandardCharsets.UTF_8)).getAsJsonObject();
         } catch(RuntimeException malformed) { throw new IOException("Invalid update manifest",malformed); }
-        if(!metadata.has("schema") || !metadata.get("schema").getAsString().equals("1")
-                || !metadata.has("repository") || !metadata.get("repository").getAsString().equals(defaultRepo())) throw new IOException("Wrong update package format or repository");
+        if(!textFieldEquals(metadata,"schema","1") || !textFieldEquals(metadata,"repository",defaultRepo()))
+            throw new IOException("Wrong update package format or repository");
+        JsonElement files=metadata.get("files");
+        if(files==null || !files.isJsonObject()) throw new IOException("Invalid update manifest: files");
         String name=System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("win")?"Payload.zip":"LinuxBundle.zip";
         ZipEntry entry=update.getEntry(name);
         if(entry==null || entry.getSize()>512L*1024*1024) throw new IOException("Missing or oversized platform bundle");
-        String expected=metadata.getAsJsonObject("files").get(name).getAsString();
+        JsonElement manifestDigest=files.getAsJsonObject().get(name);
+        if(manifestDigest==null || !manifestDigest.isJsonPrimitive()) throw new IOException("Invalid platform bundle checksum");
+        String expected=manifestDigest.getAsString();
         if(!expected.matches("(?i)[0-9a-f]{64}")) throw new IOException("Invalid platform bundle checksum");
         Path bundle=Files.createTempFile(pending.getParent(),"uc-platform-",".zip");
         try {
@@ -532,6 +560,12 @@ public final class RemoteClient {
             }
             return "unpacked "+name+"/cheatclient.jar";
         } finally { Files.deleteIfExists(bundle); }
+    }
+
+    /** True only when the field is a JSON primitive whose text equals {@code expected}. */
+    private static boolean textFieldEquals(JsonObject object, String key, String expected) {
+        JsonElement value=object.get(key);
+        return value!=null && value.isJsonPrimitive() && value.getAsString().equals(expected);
     }
 
     /** A jar has classes; a zip-of-jars only has jars. */

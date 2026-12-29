@@ -38,13 +38,13 @@ final class Relay {
 
     static void connect(String host, int port) {
         close();
+        Socket socket = new Socket();
         try {
-            Socket socket = new Socket();
             socket.setTcpNoDelay(true);
             socket.connect(new InetSocketAddress(host, port), 2000);
             out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
         } catch (Exception failure) {
-            out = null;
+            try { socket.close(); } catch (Exception ignored) { }
             System.out.println("[injector] no log channel to " + host + ":" + port + " (" + failure + ")");
         }
     }
@@ -58,15 +58,21 @@ final class Relay {
         if (writer == null) return;
         try {
             writer.println(LocalTime.now().format(TIME) + " [" + tag + "] " + message);
-            if (writer.checkError()) out = null;
+            if (writer.checkError()) drop(writer);
         } catch (RuntimeException ignored) {
-            out = null;
+            drop(writer);
         }
     }
 
     static void close() {
         PrintWriter writer = out;
-        out = null;
         if (writer != null) writer.close();
+        if (out == writer) out = null;
+    }
+
+    /** Closes a dead writer (and its socket) before clearing the channel it still owns. */
+    private static void drop(PrintWriter writer) {
+        try { writer.close(); } catch (RuntimeException ignored) { }
+        if (out == writer) out = null;
     }
 }

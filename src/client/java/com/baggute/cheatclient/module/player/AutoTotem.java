@@ -25,7 +25,7 @@ public final class AutoTotem extends Module {
   // A swap on the same tick as a rotation or an attack makes the server resolve the
   // interaction against the stack the player was holding before it. The offhand fill
   // waits for a tick that owns no other packet.
-  if(Stealth.swapBlocked()||Stealth.attackedThisTick())return;
+  if(Stealth.swapBlocked()||Stealth.rotatedThisTick()||Stealth.attackedThisTick())return;
   if(mc.player.getOffhandItem().is(Items.TOTEM_OF_UNDYING))return;
   if(!replaceHeld.get()&&!mc.player.getOffhandItem().isEmpty())return;
   var inv=mc.player.getInventory();

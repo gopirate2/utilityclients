@@ -7,8 +7,8 @@ import org.lwjgl.glfw.GLFW;
 /**
  * Turns the stealth layer off the instant the panic key is used.
  *
- * <p>The default key is Right Shift, which this client also uses to open the
- * ClickGui. A tap therefore keeps its old meaning and a <em>hold</em> of
+ * <p>The default panic key is Right Ctrl, the ClickGui's default bind. A tap
+ * therefore keeps its old meaning - the GUI opens - and a <em>hold</em> of
  * {@value #HOLD_MS} ms or more flips the layer instead: the GUI that opened on
  * press is closed again when the hold fires, so the player never ends up staring
  * at a cheat menu on stream. Binding {@code panicKey} to a free key gets an
@@ -101,8 +101,8 @@ public final class PanicHandler {
     }
 
     private static boolean isGuiKey(int key) {
-        // Right Ctrl only: it is the single ClickGUI bind, so it is the only key a
-        // hold can mean "hide the menu and everything with it".
+        // Matches UtilityClient's ClickGui bind and StealthConfig's default panic
+        // key. A panic key rebound to anything else fires immediately on press.
         return key == GLFW.GLFW_KEY_RIGHT_CONTROL;
     }
 

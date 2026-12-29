@@ -42,9 +42,8 @@ public final class CartGrabber extends Module {
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null && owner != mc.player) { owner = mc.player; cooldown = 0; }
-        if (cooldown > 0) cooldown--;
+        if (cooldown > 0) { cooldown--; return; }
         if (mc.player == null || mc.gameMode == null) return;
-        if (cooldown > 0) return;
         // Same guards AutoTotem uses: no clicks over a screen, and only while the
         // player's own inventory menu is the open container.
         if (mc.gui.screen() != null || mc.isPaused()) return;

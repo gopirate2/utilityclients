@@ -27,13 +27,18 @@ public final class GameplayHooks {
     }
     public static Object lightmapOption(Object option) {
         OptionInstance<?> instance = (OptionInstance<?>) option;
+        return lightmapOption(option, instance.get());
+    }
+    /** WrapOperation form: preserve the original call's value instead of re-invoking get(). */
+    public static Object lightmapOption(Object option, Object originalValue) {
+        OptionInstance<?> instance = (OptionInstance<?>) option;
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.options != null && instance == mc.options.gamma() && enabled("Fullbright"))
             return ((Fullbright) UtilityClient.moduleManager.getByName("Fullbright")).effectiveLevel();
-        if(mc!=null&&mc.options!=null&&instance==mc.options.sensitivity()&&!UtilityClient.isUnloaded()
-                &&UtilityClient.moduleManager!=null&&UtilityClient.moduleManager.getByName("Zoom") instanceof Zoom zoom)
-            return zoom.sensitivity((Double)instance.get());
-        return instance.get();
+        if (mc != null && mc.options != null && instance == mc.options.sensitivity() && !UtilityClient.isUnloaded()
+                && UtilityClient.moduleManager != null && UtilityClient.moduleManager.getByName("Zoom") instanceof Zoom zoom)
+            return zoom.sensitivity(originalValue instanceof Number number ? number.doubleValue() : 0.5);
+        return originalValue;
     }
     public static void freezeInput(Object input) {
         if (!enabled("Freecam") || !(input instanceof net.minecraft.client.player.ClientInput controls)) return;
