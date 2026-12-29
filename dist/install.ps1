@@ -47,7 +47,7 @@ function Get-BundleChecksumEntries([string]$Text) {
 }
 function Test-BundleChecksums($Archive) {
     $manifest = $Archive.GetEntry('SHA256SUMS')
-    if (-not $manifest) { return }
+    if (-not $manifest) { throw 'Bundle SHA256SUMS is missing; use a complete verified release.' }
     $reader = [IO.StreamReader]::new($manifest.Open())
     try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
     $expected = Get-BundleChecksumEntries $text
@@ -82,6 +82,11 @@ try {
             $localStage = Join-Path $work 'local'
             New-Item -ItemType Directory -Path $localStage | Out-Null
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'cheatclient.jar'), (Join-Path $PSScriptRoot 'injector.jar') -Destination $localStage
+            $localHashes = @(foreach ($name in @('cheatclient.jar', 'injector.jar')) {
+                $hash = (Get-FileHash -LiteralPath (Join-Path $localStage $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+                "$hash  $name"
+            })
+            [IO.File]::WriteAllLines((Join-Path $localStage 'SHA256SUMS'), [string[]]$localHashes, [Text.UTF8Encoding]::new($false))
             [IO.Compression.ZipFile]::CreateFromDirectory($localStage, $From)
         }
     }

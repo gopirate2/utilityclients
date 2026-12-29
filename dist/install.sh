@@ -36,8 +36,25 @@ PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || { echo 'Python 3.8+ required. Install python3 using your distribution package manager.' >&2; exit 1; }
 "$PYTHON" -c 'import sys; assert sys.version_info >= (3,8), "Python 3.8+ required"'
 [[ -f "$here/install-artifacts.py" ]] || { echo 'Keep install.sh and its Python helpers in the same folder.' >&2; exit 1; }
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
 if [[ -z "$FROM" && -z "$URL" ]]; then
-    if [[ -f "$here/cheatclient.jar" && -f "$here/injector.jar" ]]; then FROM="$here"
+    if [[ -f "$here/cheatclient.jar" && -f "$here/injector.jar" ]]; then
+        "$PYTHON" - "$here/cheatclient.jar" "$here/injector.jar" "$work/local-pair.zip" <<'LOCAL_PAIR'
+import hashlib, sys, zipfile
+client, injector, destination = sys.argv[1:]
+with zipfile.ZipFile(destination, 'w') as archive:
+    manifest = []
+    for name, path in (('cheatclient.jar', client), ('injector.jar', injector)):
+        with open(path, 'rb') as stream:
+            data = stream.read()
+        if len(data) > 256 * 1024 * 1024:
+            raise ValueError(name + ' exceeds 256 MiB limit')
+        archive.writestr(name, data)
+        manifest.append(hashlib.sha256(data).hexdigest() + '  ' + name + '\n')
+    archive.writestr('SHA256SUMS', ''.join(manifest))
+LOCAL_PAIR
+        FROM="$work/local-pair.zip"
     else
         shopt -s nullglob
         bundles=("$here"/UtilityClient-*.zip "$here/../build/dist/"UtilityClient-*.zip)
@@ -48,8 +65,6 @@ fi
 ROOT="${XDG_CONFIG_HOME:-$HOME/.config}/depends"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$ROOT"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 step 2 'Reading installation package'
 if [[ -z "$FROM" ]]; then
     [[ $offline -eq 0 ]] || { echo '--offline cannot download --url' >&2; exit 2; }

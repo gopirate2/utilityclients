@@ -83,14 +83,31 @@ public final class DeepRepairChecks {
         require(ProjectileMath.launchTo(new Vec3(10_000, 0, 0), Vec3.ZERO, 1.5, 0.99, 0.03, 160) == null, "unreachable pearl rejected");
         require(ProjectileMath.launchTo(new Vec3(Double.NaN, 0, 0), Vec3.ZERO, 1.5, 0.99, 0.03, 160) == null, "nonfinite target rejected");
         var solve = BowAimbot.class.getDeclaredMethod("solvePitch", double.class, double.class, double.class);
-        var simulate = BowAimbot.class.getDeclaredMethod("simulate", float.class, double.class, double.class);
-        solve.setAccessible(true); simulate.setAccessible(true);
+        solve.setAccessible(true);
         BowAimbot bow = new BowAimbot();
         for (double dy : new double[]{-4, 0, 3}) {
             float pitch = (float) solve.invoke(bow, 40.0, dy, 3.0);
             require(Float.isFinite(pitch), "reachable bow solution");
-            Vec3 reached = (Vec3) simulate.invoke(bow, -pitch, 3.0, 40.0);
-            require(Math.abs(reached.y - dy) < 1e-4, "bow compensation reaches exact horizontal distance");
+            double angle = Math.toRadians(-pitch);
+            double vx = Math.cos(angle) * 3.0, vy = Math.sin(angle) * 3.0;
+            double x = 0.0, y = 0.0;
+            boolean reached = false;
+            for (int tick = 0; tick < 120; tick++) {
+                if (x + vx >= 40.0) {
+                    double fraction = (40.0 - x) / vx;
+                    x += vx * fraction;
+                    y += vy * fraction;
+                    reached = true;
+                    break;
+                }
+                x += vx;
+                y += vy;
+                vx *= 0.99;
+                vy = vy * 0.99 - 0.05;
+            }
+            require(reached, "bow arrow reaches target distance");
+            require(Math.abs(x - 40.0) < 1e-9 && Math.abs(y - dy) < 1e-4,
+                "bow compensation reaches exact horizontal and vertical impact position");
         }
         require(!Float.isFinite((float) solve.invoke(bow, 40.0, 0.0, 0.0)), "undrawn bow rejected");
         require(!Float.isFinite((float) solve.invoke(bow, 10_000.0, 0.0, 3.0)), "unreachable bow rejected");

@@ -55,7 +55,7 @@ public class Speed extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) { owner = null; ownerLevel = null; return; }
+        if (mc.player == null || mc.level == null) { owner = null; ownerLevel = null; return; }
         if (owner != mc.player || ownerLevel != mc.level) {
             // Respawn or dimension change: never carry old direction/speed onto a new player.
             owner = mc.player;
@@ -112,13 +112,24 @@ public class Speed extends Module {
         double vanillaAccel = 0.0;
         if (inputMag > 0.001) {
             if (mc.player.onGround()) {
-                float friction = mc.level.getBlockState(mc.player.getOnPos()).getBlock().getFriction();
-                vanillaAccel = mc.player.getSpeed() * (0.21600002F / (friction * friction * friction));
+                // Vanilla reads the friction of getBlockPosBelowThatAffectsMyMovement()
+                // (a thin slab/carpet above ice must not be mistaken for the ice itself).
+                float friction = mc.level.getBlockState(mc.player.getBlockPosBelowThatAffectsMyMovement())
+                        .getBlock().getFriction();
+                // Vanilla only scales by friction when it is above the default 0.6;
+                // soul sand etc. must keep plain getSpeed() or the module would stall.
+                vanillaAccel = friction > 0.6F
+                        ? mc.player.getSpeed() * (0.21600002F / (friction * friction * friction))
+                        : mc.player.getSpeed();
             } else if (mc.player.getAbilities().flying) {
-                vanillaAccel = mc.player.getAbilities().getFlyingSpeed();
+                // LivingEntity.getFlyingSpeed() is protected; mirror it: abilities speed,
+                // doubled while sprint-flying.
+                vanillaAccel = mc.player.getAbilities().getFlyingSpeed() * (mc.player.isSprinting() ? 2.0 : 1.0);
             } else {
-                vanillaAccel = 0.02;
+                vanillaAccel = mc.player.isSprinting() ? 0.026 : 0.02;
             }
+            // Player.travel scales the local input vector by 0.98 before moveRelative.
+            vanillaAccel *= 0.98;
         }
         double writeSpeed = Math.max(0.0, currentSpeed - vanillaAccel);
         Vec3 vel = mc.player.getDeltaMovement();

@@ -857,3 +857,55 @@ gradlew -p injector regressionCheck                             -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r17c.log)
 ```
+
+## 19. Round-24 audit (mixin guard, Speed refinements, injector, release tooling)
+
+### Mixins / movement
+- `ContainerMouseHooks`: a right-drag revoked mid-way (`cancelled` set when Shift is released,
+  the module disabled or the button disallowed) no longer sends the `QUICK_CRAFT`
+  start/add/end sequence on release.
+- `StepHeightMixin`: the `getByName("StepUp")` result uses an `instanceof StepUp` pattern
+  instead of an unchecked cast.
+- `Speed`: the subtracted vanilla acceleration now matches 26.2 exactly:
+  - friction block read from `getBlockPosBelowThatAffectsMyMovement()` (slab-over-ice case);
+  - `friction > 0.6 ? getSpeed() * 0.216 / f^3 : getSpeed()` (soul sand no longer stalls);
+  - flying: `abilities.getFlyingSpeed() * (sprinting ? 2 : 1)`; airborne: `sprinting ? 0.026 : 0.02`;
+  - the whole input vector is scaled by `0.98` as `LocalPlayer` does;
+  - `mc.level == null` guard added.
+  Caveat (noted, not changed): on jump ticks vanilla `jumpFromGround` adds its own forward
+  impulse which the subtraction does not cancel; that impulse is server-predicted.
+
+### Injector
+- `ModMerger`: temp jar parent is `hostJar.toAbsolutePath().getParent()` (relative CLI paths
+  no longer NPE); backup is written to a temp file then atomically moved; `remove()` refuses
+  to restore when the host jar no longer carries the `utilityclient_merge` marker;
+  `adoptLegacy` rolls the moved backup back if `saveIndex` fails; `bytes()` throws a clear
+  `IOException` for a missing zip entry.
+- `JvmScanner.shortDescription` truncates whenever `text.length() > 40`.
+- `InstallPaths` migration copies to a temp file then atomically moves it into place.
+- `ProcessInfo` heap parsing stops at the `Metaspace` line so non-heap lines are excluded.
+
+### Release / install tooling
+- `tools/release.sh`: release id parsed with Python `json.load(sys.stdin)["id"]` instead of
+  a greedy regex; `git add` uses an explicit source allowlist with `*.log`/`linux/logs`
+  excludes; unknown `-*` options are rejected.
+- `dist/install.ps1`: a multi-file bundle without `SHA256SUMS` is rejected.
+- `dist/install.sh` + `install-artifacts.py`: an adjacent `cheatclient.jar`/`injector.jar`
+  pair is staged into a checksum-manifested zip (and the validator accepts the pair).
+- `dist/release.ps1`: `gradle.properties` is restored when the bump/build/publish fails.
+- `dist/publish-release.py`: already-published check also compares the SHA-256 digest when
+  GitHub provides it.
+- `DeepRepairChecks`: the bow test independently tick-simulates 120 ticks at 0.99 drag /
+  0.05 gravity and asserts the full impact position.
+
+Verification after round 24:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r18b.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r18a.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r18a.log)
+python py_compile dist/*.py                                     -> OK
+PowerShell Parser on dist/*.ps1                                 -> 0 errors
+```

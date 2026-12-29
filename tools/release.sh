@@ -21,10 +21,14 @@ for arg in "$@"; do
     case "$arg" in
         --no-push) push=0 ;;
         -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+        -*) echo "unknown option: $arg" >&2; exit 2 ;;
         *) message="$arg" ;;
     esac
 done
 [[ -n "$message" ]] || message="build: update client"
+
+PYTHON="$(command -v python || command -v python3 || true)"
+[[ -n "$PYTHON" ]] || { echo "python is required to parse GitHub API responses" >&2; exit 1; }
 
 version="$(sed -n 's/^version=//p' gradle.properties | head -n 1 | tr -d '\r' | tr -d '[:space:]')"
 if [[ ! "$version" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
@@ -55,7 +59,12 @@ injector="injector/build/libs/injector.jar"
 [[ -f "$jar" ]] || { echo "missing $jar" >&2; exit 1; }
 
 echo "[*] committing"
-git add -A
+# Keep build logs and other local-only files out of the release commit.
+git add -A -- \
+    src injector linux dist tools docs native gradle \
+    build.gradle settings.gradle gradle.properties gradlew gradlew.bat \
+    .gitattributes .gitignore README.md LICENSE \
+    ':(exclude)linux/logs' ':(exclude)*.log'
 if git diff --cached --quiet; then
     echo "    nothing to commit"
 else
@@ -97,12 +106,12 @@ remote_commit="$(curl -fsS \
 [[ "$remote_commit" == "$commit" ]] || { echo "remote tag does not match the built commit" >&2; exit 1; }
 
 echo "[*] creating release $tag"
-release_id="$(curl -fsS -X POST \
+release_json="$(curl -fsS -X POST \
     -H "Authorization: Bearer $token" \
     -H "Accept: application/vnd.github+json" \
     "https://api.github.com/repos/$repo/releases" \
-    -d "$(printf '{"tag_name":"%s","target_commitish":"%s","name":"cheatclient %s (%s)","generate_release_notes":true}' "$tag" "$commit" "$version" "$sha")" \
-    | sed -n 's/.*"id":[[:space:]]*\([0-9]\+\).*/\1/p' | head -1)"
+    -d "$(printf '{"tag_name":"%s","target_commitish":"%s","name":"cheatclient %s (%s)","generate_release_notes":true}' "$tag" "$commit" "$version" "$sha")")"
+release_id="$(printf '%s' "$release_json" | "$PYTHON" -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
 
 if [[ -z "$release_id" ]]; then
     echo "release creation failed (does the tag exist on GitHub yet?)" >&2

@@ -43,7 +43,9 @@ public final class ContainerMouseHooks {
                 DRAGS.remove(screen);
                 // Deferred right-drag distribution: vanilla sends the QUICK_CRAFT
                 // sequence on release, never a per-slot click while dragging.
-                if (drag.button == 1 && !drag.craftSlots.isEmpty()) dischargeRightDrag(screen, drag);
+                // A drag revoked mid-way (Shift released, module disabled) must not
+                // still send the QUICK_CRAFT sequence on release.
+                if (drag.button == 1 && !drag.cancelled && !drag.craftSlots.isEmpty()) dischargeRightDrag(screen, drag);
                 return drag.owned;
             }
             return false;

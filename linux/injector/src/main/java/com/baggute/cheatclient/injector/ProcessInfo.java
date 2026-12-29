@@ -214,10 +214,15 @@ public final class ProcessInfo {
         String output = jcmd(id, "GC.heap_info");
         if (output.isEmpty()) return UNKNOWN;
 
-        long usedK = sum(USED_K, output);
-        long totalK = sum(RESERVED_K, output);
-        if (totalK <= 0L) totalK = sum(COMMITTED_K, output);
-        if (totalK <= 0L) totalK = sum(TOTAL_K, output);
+        // Metaspace and class-space lines reuse the same "used …K" shape; they are
+        // not part of the Java heap and must not count toward either total.
+        int metaspace = output.indexOf("Metaspace");
+        String heap = metaspace >= 0 ? output.substring(0, metaspace) : output;
+
+        long usedK = sum(USED_K, heap);
+        long totalK = sum(RESERVED_K, heap);
+        if (totalK <= 0L) totalK = sum(COMMITTED_K, heap);
+        if (totalK <= 0L) totalK = sum(TOTAL_K, heap);
         if (usedK <= 0L || totalK <= 0L) return UNKNOWN;
         return bytes(usedK * 1024L) + " / " + bytes(totalK * 1024L);
     }

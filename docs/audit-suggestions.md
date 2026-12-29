@@ -152,6 +152,13 @@ follow-up work remains.
 | 142 | GUI: ClickGui Locale.ROOT doubles, string commit on focus loss, numeric cap; Themes popup clamp + empty preset guard; PotionRecipe hit test; ProfileReview safe refresh; CustomModules fallback + paste cap | GUI | Fixed |
 | 143 | Flight: creative steady-state blocks/second corrected to 11.111 so 1.05 ceiling lever is accurate | Movement | Fixed |
 | 144 | Speed: subtract vanilla moveRelative input acceleration from written velocity so next-tick displacement equals target (ground/flying/air formulas) | Movement | Fixed |
+| 145 | ContainerMouseHooks: cancelled right-drag must not dispatch QUICK_CRAFT on release; StepHeightMixin instanceof guard | Mixins | Fixed |
+| 146 | Speed: exact 26.2 friction-block lookup, >0.6 friction branch, sprint/fly acceleration mirror, 0.98 input scale, level guard | Movement | Fixed |
+| 147 | ModMerger: relative-path parent, atomic backup, marker check on remove, adoptLegacy rollback, missing-entry IOException | Injector | Fixed |
+| 148 | JvmScanner shortDescription length; InstallPaths atomic migration; ProcessInfo heap parse stops at Metaspace | Injector | Fixed |
+| 149 | release.sh JSON release id, explicit git add pathspecs, reject unknown flags | Tooling | Fixed |
+| 150 | install.ps1 missing SHA256SUMS rejection, install.sh local jar-pair manifest, release.ps1 properties rollback, publish digest compare | Tooling | Fixed |
+| 151 | DeepRepairChecks: independent 120-tick bow simulation asserting full impact position | Tests | Fixed |
 
 ## Verification
 

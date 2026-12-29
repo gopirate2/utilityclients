@@ -31,6 +31,10 @@ def verify_bundle(artifact):
     if artifact.is_dir():
         manifest = artifact / 'SHA256SUMS'
         if not manifest.is_file():
+            members = list(artifact.iterdir())
+            if ({path.name for path in members} == {'cheatclient.jar', 'injector.jar'}
+                    and all(path.is_file() and not path.is_symlink() for path in members)):
+                return
             raise ValueError('Bundle SHA256SUMS is missing; use a complete verified release')
         expected = checksums(manifest.read_text(encoding='utf-8'))
         for name, digest in expected.items():

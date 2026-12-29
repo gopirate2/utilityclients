@@ -34,19 +34,28 @@ $current = ($lines[$index] -replace '^version=', '').Trim()
 if ($current -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "Version '$current' is not major.minor.patch; bump it by hand once." }
 
 $version = $current
-if (-not $NoBump) {
-    $null = $current -match '^(\d+)\.(\d+)\.(\d+)$'
-    $version = '{0}.{1}.{2}' -f [int]$Matches[1], [int]$Matches[2], ([int]$Matches[3] + 1)
-    $lines[$index] = 'version=' + $version
-    # No BOM: gradle.properties is read by Gradle's own parser, which would rather
-    # not see EF BB BF in front of the first key.
-    [IO.File]::WriteAllLines($properties, [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
-    Write-Host "Version $current -> $version"
-}
+$originalProperties = $null
+try {
+    if (-not $NoBump) {
+        $originalProperties = [IO.File]::ReadAllBytes($properties)
+        $null = $current -match '^(\d+)\.(\d+)\.(\d+)$'
+        $version = '{0}.{1}.{2}' -f [int]$Matches[1], [int]$Matches[2], ([int]$Matches[3] + 1)
+        $lines[$index] = 'version=' + $version
+        # No BOM: gradle.properties is read by Gradle's own parser, which would rather
+        # not see EF BB BF in front of the first key.
+        [IO.File]::WriteAllLines($properties, [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
+        Write-Host "Version $current -> $version"
+    }
 
-$build = @{ Jdk = $Jdk; Python = $Python; SkipBuild = [bool]$SkipBuild }
-if ($LinuxBundle) { $build.LinuxBundle = $LinuxBundle }
-& (Join-Path $PSScriptRoot 'build-bootstrapper.ps1') @build
+    $build = @{ Jdk = $Jdk; Python = $Python; SkipBuild = [bool]$SkipBuild }
+    if ($LinuxBundle) { $build.LinuxBundle = $LinuxBundle }
+    & (Join-Path $PSScriptRoot 'build-bootstrapper.ps1') @build
+} catch {
+    if ($null -ne $originalProperties) {
+        [IO.File]::WriteAllBytes($properties, $originalProperties)
+    }
+    throw
+}
 
 $output = Join-Path $project 'build\bootstrapper'
 if ($NoPublish) {

@@ -144,8 +144,7 @@ public final class JvmScanner {
 
         public String shortDescription() {
             String text = description.trim();
-            int cut = text.indexOf(' ');
-            return cut > 40 ? text.substring(0, 40) + "…" : text;
+            return text.length() > 40 ? text.substring(0, 40) + "…" : text;
         }
 
         /**

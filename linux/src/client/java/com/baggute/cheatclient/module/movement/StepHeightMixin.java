@@ -16,7 +16,7 @@ public class StepHeightMixin {
     private void utilityclient$maxUpStep(CallbackInfoReturnable<Float> cir) {
         if (UtilityClient.moduleManager == null
                 || (Object) this != net.minecraft.client.Minecraft.getInstance().player) return;
-        StepUp mod = (StepUp) UtilityClient.moduleManager.getByName("StepUp");
+        StepUp mod = UtilityClient.moduleManager.getByName("StepUp") instanceof StepUp step ? step : null;
         if (mod != null && mod.isEnabled()) {
             cir.setReturnValue((float) StepUp.stepHeight);
         }

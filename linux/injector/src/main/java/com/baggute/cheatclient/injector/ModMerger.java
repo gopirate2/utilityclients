@@ -250,7 +250,7 @@ public final class ModMerger {
                 }
                 additions.put(MOD_JSON, GSON.toJson(merged).getBytes(StandardCharsets.UTF_8));
 
-                temp = Files.createTempFile(hostJar.getParent(), "uc-merge-", ".jar");
+                temp = Files.createTempFile(hostJar.toAbsolutePath().getParent(), "uc-merge-", ".jar");
                 try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(temp))) {
                     for (String name : hostNames) {
                         if (name.equals(MOD_JSON)) continue;
@@ -266,7 +266,13 @@ public final class ModMerger {
             }
 
             Files.createDirectories(backup.getParent());
-            Files.copy(hostJar, backup, StandardCopyOption.REPLACE_EXISTING);
+            Path backupTemp = Files.createTempFile(backup.getParent(), "uc-backup-", ".tmp");
+            try {
+                Files.copy(hostJar, backupTemp, StandardCopyOption.REPLACE_EXISTING);
+                replaceAtomically(backupTemp, backup);
+            } finally {
+                Files.deleteIfExists(backupTemp);
+            }
 
             JsonObject entry = new JsonObject();
             entry.addProperty("host", hostJar.toAbsolutePath().normalize().toString());
@@ -319,7 +325,17 @@ public final class ModMerger {
         entry.addProperty("merged", DateTimeFormatter.ISO_INSTANT
                 .withZone(ZoneOffset.UTC).format(Instant.now()));
         index.add(entry);
-        saveIndex(index);
+        try {
+            saveIndex(index);
+        } catch (IOException failure) {
+            // Put the original back where it was so a failed index write does not strand it.
+            try {
+                Files.move(backup, legacy, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
+            }
+            throw failure;
+        }
 
         return new Result(false, "already injected into " + hostJar.getFileName()
                 + " — its original moved to " + backup.getParent() + "; remove the injection first");
@@ -358,6 +374,11 @@ public final class ModMerger {
                     + " (looked in " + backup.getParent() + ")");
         }
 
+        if (Files.exists(hostJar) && !carriesMergeMarker(hostJar)) {
+            return new Result(false, "refusing to overwrite " + hostJar.getFileName()
+                    + " — it no longer carries the merge marker; backup kept at " + backup);
+        }
+
         try {
             // The mods folder may have been cleaned since the merge.
             if (hostJar.getParent() != null) Files.createDirectories(hostJar.getParent());
@@ -381,6 +402,18 @@ public final class ModMerger {
     public static boolean isInjected(Path hostJar) {
         if (Files.exists(legacyBackup(hostJar))) return true;
         return entryFor(loadIndex(), hostJar) != null;
+    }
+
+    /** True when the jar's metadata still records this merger as its origin. */
+    private static boolean carriesMergeMarker(Path jar) {
+        try (ZipFile file = new ZipFile(jar.toFile())) {
+            if (file.getEntry(MOD_JSON) == null) return false;
+            JsonElement parsed = JsonParser.parseString(
+                    new String(bytes(file, MOD_JSON), StandardCharsets.UTF_8));
+            return parsed.isJsonObject() && parsed.getAsJsonObject().has(MARKER);
+        } catch (IOException | RuntimeException unreadable) {
+            return false;
+        }
     }
 
     /** Where the original of this jar is stored, or null when it was never merged. */
@@ -542,7 +575,9 @@ public final class ModMerger {
     }
 
     private static byte[] bytes(ZipFile file, String name) throws IOException {
-        try (InputStream in = file.getInputStream(file.getEntry(name))) {
+        ZipEntry entry = file.getEntry(name);
+        if (entry == null) throw new IOException("missing entry " + name + " in " + file.getName());
+        try (InputStream in = file.getInputStream(entry)) {
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             in.transferTo(buffer);
             return buffer.toByteArray();

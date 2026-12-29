@@ -103,10 +103,16 @@ def publish(repository, files, metadata, tag, caller=api, notes=None):
     base = 'https://api.github.com/repos/' + repository + '/releases'
     release = caller('GET', base + '/tags/' + tag)
     if release and not release['draft']:
-        available = {asset['name']: asset['size'] for asset in release['assets']}
-        if all(available.get(name) == len(data) for name, data in files.items()):
+        available = {asset['name']: asset for asset in release['assets']}
+        for name, data in files.items():
+            asset = available.get(name)
+            remote_digest = asset.get('digest') if asset else None
+            if (asset is None or asset.get('size') != len(data)
+                    or (remote_digest and remote_digest.lower() != 'sha256:' + digest(data))):
+                break
+        else:
             return {'status': 'already published', 'url': release['html_url']}
-        raise ValueError('Existing published release is incomplete; it was preserved')
+        raise ValueError('Existing published release is incomplete or does not match local assets; it was preserved')
     if release is None:
         body = (notes or '').strip() or 'Automatically built client and installer. The setup checks for future verified update packages and preserves saved settings.'
         if not (notes or '').strip() and re.fullmatch(r'\d+\.\d+\.\d+', metadata['version']):
