@@ -134,6 +134,9 @@ public final class HudOverlay {
 
     /** Creates the window once and shows it, excluded. */
     public static synchronized boolean show() {
+        // Panic suppresses the overlay in render(); opening it here would make the
+        // tick loop churn show()+hide() and flash the HUD for a frame.
+        if (com.baggute.cheatclient.stealth.ScreenBypass.panicHidden()) return false;
         if (!CaptureGuard.isWindows()) {
             failed = true;
             lastError = "not on Windows";
@@ -276,45 +279,61 @@ public final class HudOverlay {
         if (!(module instanceof Hud hud) || !hud.isEnabled()) {
             // Watermark and ArrayList do not depend on the Hud module; returning
             // here hid them whenever the widget module was off.
-            paintWatermark(g, metrics, mc, guiScale);
-            paintArrayList(g, metrics, mc, guiScale);
+            paintSafely("watermark", () -> paintWatermark(g, metrics, mc, guiScale));
+            paintSafely("arraylist", () -> paintArrayList(g, metrics, mc, guiScale));
             return;
         }
 
         for (Hud.Widget widget : Hud.Widget.values()) {
-            if (!hud.isWidgetEnabled(widget)) continue;
-            if(widget==Hud.Widget.POTIONS_COUNTER){paintPotionCounter(g,metrics,mc,hud,guiScale);continue;}
-            List<String> lines = HudRenderer.widgetLines(widget, mc, hud);
-            if (lines.isEmpty()) continue;
-
-            double originScale = guiScale * hud.getScale();
-            int x = (int) Math.round(hud.getX(widget) * originScale);
-            int y = (int) Math.round(hud.getY(widget) * originScale);
-            double textScale = originScale * hud.getWidgetScale(widget);
-            int textWidth = 0;
-            for (String raw : lines) textWidth = Math.max(textWidth, metrics.stringWidth(displayText(raw)));
-            int pad = 3;
-            rectangles.add(new int[]{Math.max(0, x - pad), Math.max(0, y - pad),
-                    Math.min(width, x + (int) Math.ceil(textWidth * textScale) + pad),
-                    Math.min(height, y + (int) Math.ceil(lines.size() * LINE_HEIGHT * textScale) + pad)});
-            java.awt.geom.AffineTransform previous = g.getTransform();
             try {
-                g.translate(x, y);
-                g.scale(textScale, textScale);
-                g.setColor(new Color(hud.getWidgetColor(widget), true));
-                int drawY = 0;
-                for (String raw : lines) {
-                    g.drawString(displayText(raw), 0, drawY + metrics.getAscent());
-                    drawY += LINE_HEIGHT;
-                }
-            } finally { g.setTransform(previous); }
+                if (!hud.isWidgetEnabled(widget)) continue;
+                if(widget==Hud.Widget.POTIONS_COUNTER){paintPotionCounter(g,metrics,mc,hud,guiScale);continue;}
+                List<String> lines = HudRenderer.widgetLines(widget, mc, hud);
+                if (lines.isEmpty()) continue;
+
+                double originScale = guiScale * hud.getScale();
+                int x = (int) Math.round(hud.getX(widget) * originScale);
+                int y = (int) Math.round(hud.getY(widget) * originScale);
+                double textScale = originScale * hud.getWidgetScale(widget);
+                int textWidth = 0;
+                for (String raw : lines) textWidth = Math.max(textWidth, metrics.stringWidth(displayText(raw)));
+                int pad = 3;
+                rectangles.add(new int[]{Math.max(0, x - pad), Math.max(0, y - pad),
+                        Math.min(width, x + (int) Math.ceil(textWidth * textScale) + pad),
+                        Math.min(height, y + (int) Math.ceil(lines.size() * LINE_HEIGHT * textScale) + pad)});
+                java.awt.geom.AffineTransform previous = g.getTransform();
+                try {
+                    g.translate(x, y);
+                    g.scale(textScale, textScale);
+                    g.setColor(new Color(hud.getWidgetColor(widget), true));
+                    int drawY = 0;
+                    for (String raw : lines) {
+                        g.drawString(displayText(raw), 0, drawY + metrics.getAscent());
+                        drawY += LINE_HEIGHT;
+                    }
+                } finally { g.setTransform(previous); }
+            } catch (Throwable failure) {
+                // One broken widget must not abort the frame before region/blit.
+                LogManager.log("WARN", "hud overlay widget " + widget + " failed: "
+                        + failure.getClass().getSimpleName(), failure);
+            }
         }
 
         // Not widgets, but still client drawing: the game window paints neither of
         // these while the overlay is up, so leaving them out made the watermark and
         // the module list disappear from the screen entirely during a capture.
-        paintWatermark(g, metrics, mc, guiScale);
-        paintArrayList(g, metrics, mc, guiScale);
+        paintSafely("watermark", () -> paintWatermark(g, metrics, mc, guiScale));
+        paintSafely("arraylist", () -> paintArrayList(g, metrics, mc, guiScale));
+    }
+
+    /** Runs one painter; a throw is logged and never takes the whole frame down. */
+    private static void paintSafely(String name, Runnable painter) {
+        try {
+            painter.run();
+        } catch (Throwable failure) {
+            LogManager.log("WARN", "hud overlay " + name + " failed: "
+                    + failure.getClass().getSimpleName(), failure);
+        }
     }
 
     private static void paintWatermark(Graphics2D g, FontMetrics metrics,
@@ -334,17 +353,26 @@ public final class HudOverlay {
                 Math.min(width, x + w + 2), Math.min(height, y + h + 2)});
 
         java.awt.geom.AffineTransform old = g.getTransform();
-        g.setColor(new Color(watermark.color(), true));
-        g.translate(x, y);
-        g.scale(scale, scale);
-        g.drawString(text, 0, metrics.getAscent());
-        g.setTransform(old);
+        try {
+            g.setColor(new Color(watermark.color(), true));
+            g.translate(x, y);
+            g.scale(scale, scale);
+            g.drawString(text, 0, metrics.getAscent());
+        } finally {
+            g.setTransform(old);
+        }
     }
     private static void paintPotionCounter(Graphics2D g,FontMetrics metrics,net.minecraft.client.Minecraft mc,Hud hud,double guiScale){
         var widget=Hud.Widget.POTIONS_COUNTER;var rows=HudRenderer.potionCounts(mc,hud);
         double originScale=guiScale*hud.getScale(),scale=originScale*hud.getWidgetScale(widget);
         int x=(int)Math.round(hud.getX(widget)*originScale),y=(int)Math.round(hud.getY(widget)*originScale);
-        int rowWidth=rows.isEmpty()?metrics.stringWidth("potions: 0"):40,rowHeight=Math.max(1,rows.size())*20;
+        int rowWidth;
+        if(rows.isEmpty()) rowWidth=metrics.stringWidth("potions: 0");
+        else{
+            rowWidth=32;
+            for(var row:rows) rowWidth=Math.max(rowWidth,20+metrics.stringWidth(Integer.toString(row.count())));
+        }
+        int rowHeight=Math.max(1,rows.size())*20;
         rectangles.add(new int[]{Math.max(0,x-3),Math.max(0,y-3),Math.min(width,x+(int)Math.ceil(rowWidth*scale)+3),Math.min(height,y+(int)Math.ceil(rowHeight*scale)+3)});
         var old=g.getTransform();
         try{
@@ -387,10 +415,13 @@ public final class HudOverlay {
                     Math.min(width, x + w + 2), Math.min(height, y + (int) Math.ceil(metrics.getHeight() * scale))});
 
             java.awt.geom.AffineTransform old = g.getTransform();
-            g.translate(x, y);
-            g.scale(scale, scale);
-            g.drawString(name, 0, metrics.getAscent());
-            g.setTransform(old);
+            try {
+                g.translate(x, y);
+                g.scale(scale, scale);
+                g.drawString(name, 0, metrics.getAscent());
+            } finally {
+                g.setTransform(old);
+            }
 
             y += (int) Math.round(LINE_HEIGHT * scale);
         }

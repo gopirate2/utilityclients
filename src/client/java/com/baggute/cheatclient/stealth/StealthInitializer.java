@@ -122,12 +122,16 @@ public final class StealthInitializer {
 
         if (!CaptureGuard.isWindows()) {
             LogManager.log("INFO", "exclusion unavailable: not windows", null);
-            StreamProof.requestOverlayFallback();
+            // HudOverlay.show() rejects non-Windows, so the fallback could never
+            // be carried here: requesting it would only suppress the HUD for good.
+            // The ladder is spent too, so onTick does not retry a dead call.
+            retryIndex = RETRY_TICKS.length;
             return;
         }
         if (!CaptureGuard.supported()) {
             LogManager.log("INFO", "exclusion unavailable: SetWindowDisplayAffinity missing ("
                     + CaptureGuard.lastError() + ")", null);
+            retryIndex = RETRY_TICKS.length;
             StreamProof.requestOverlayFallback();
             return;
         }
@@ -188,7 +192,9 @@ public final class StealthInitializer {
                     + Long.toHexString(glfw) + "); " + CaptureGuard.lastError(), null);
             // A zero handle is not a refusal: the window may simply not be created
             // yet. Leave the ladder running, and only fall back when it is spent.
-            if (retryIndex >= RETRY_TICKS.length) StreamProof.requestOverlayFallback();
+            if (retryIndex >= RETRY_TICKS.length && CaptureGuard.isWindows()) {
+                StreamProof.requestOverlayFallback();
+            }
             return;
         }
 
@@ -232,9 +238,14 @@ public final class StealthInitializer {
         // Ladder spent and still refused: the game window is visible in capture, so
         // the client's drawing moves to the second, separately excluded window.
         if (retryIndex >= RETRY_TICKS.length) {
-            StreamProof.requestOverlayFallback();
-            LogManager.log("WARN", "exclusion refused after " + (retryIndex + 1)
-                    + " attempts; overlay window carries the HUD instead", null);
+            if (CaptureGuard.isWindows()) {
+                StreamProof.requestOverlayFallback();
+                LogManager.log("WARN", "exclusion refused after " + (retryIndex + 1)
+                        + " attempts; overlay window carries the HUD instead", null);
+            } else {
+                LogManager.log("WARN", "exclusion refused after " + (retryIndex + 1)
+                        + " attempts; overlay fallback unavailable off Windows", null);
+            }
         }
     }
 

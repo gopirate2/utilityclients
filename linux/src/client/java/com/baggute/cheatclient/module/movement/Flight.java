@@ -87,6 +87,7 @@ public class Flight extends Module {
         restoreAbilities(mc);
         if (gravityOwner != mc.player) { restoreGravity(); gravityOwner = mc.player; originalNoGravity = mc.player.isNoGravity(); }
         mc.player.setNoGravity(true);
+        if (mc.options == null) { restoreAbilities(mc); restoreGravity(); return; }
 
         // strafe: LEFT = +1, RIGHT = -1 (matches vanilla Entity.getInputVector input.x)
         double strafe = 0, forward = 0, vertical = 0;

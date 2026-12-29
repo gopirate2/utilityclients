@@ -138,6 +138,13 @@ follow-up work remains.
 | 128 | Movement/player: WaterWalk sprint ownership/contact, AutoTotem rotatedThisTick guard, CartGrabber cooldown, NoFall horizontal probe, InvManager cooldown reset | Movement | Fixed |
 | 129 | Injector UI/remote: invalid path handling, worker finally, terminal early returns, ESC consume, off-EDT staleness, bounded reads, update.json validation, capture release | Injector | Fixed |
 | 130 | Injector agent: loader-local probe, PatchSummary partial reporting, Relay/JarFile leaks, interrupt cancellation, direct URLClassLoader, bounded nested jars, pre-append validation | Injector | Fixed |
+| 131 | LateBridge/GameplayHooks: packet/player guards, Throwable containment, unloaded early return, instanceof OptionInstance; UtilityClient synchronized teardown steps | Core | Fixed |
+| 132 | ConfigManager bounded reader for all preset paths and Throwable rollback; ClientErrors bounded; ModuleManager registerCustom validates before mutating | Core/Config | Fixed |
+| 133 | Render budgets: IndicatorExtractor 2048-quad cap + conservative icon bound + early return, EspExtractor nearest-64 + level-keyed cache, StorageEsp 256 drawn, HudRenderer bounded top-N | Render | Fixed |
+| 134 | HudOverlay/Stealth flow: panicHidden show guard, per-widget paint isolation, transform finally, potion width; StealthInitializer non-Windows/retry fixes; PanicHandler un-panic screen guard | Stealth | Fixed |
+| 135 | ShieldBreaker owner tracking + RETURN retry re-arm; Reach client-only vanilla cache + direct attribute read; Triggerbot teardown sprint restore | Combat | Fixed |
+| 136 | WaterWalk deep-lift cap + multi-block surface scan + sprint reissue; Flight options guard | Movement | Fixed |
+| 137 | KeybindSetting overflow-safe fromJson; IntSetting min<=max; VersionInfo '+' handling; Stealth markInteraction FAIL check; InventoryCommands component match | Settings/Util | Fixed |
 
 ## Verification
 

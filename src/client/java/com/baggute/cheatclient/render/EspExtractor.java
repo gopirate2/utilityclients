@@ -21,6 +21,13 @@ public final class EspExtractor {
 
     private EspExtractor() {}
 
+    /** Upper bound on entities drawn per frame: each box is 12 lines plus a tracer. */
+    private static final int MAX_ENTITIES_PER_FRAME = 64;
+    private static final long CROSSHAIR_CACHE_NANOS = 50_000_000L;
+    private static Vec3 cachedCrosshairPoint, cachedCrosshairEye, cachedCrosshairLook;
+    private static net.minecraft.client.multiplayer.ClientLevel cachedCrosshairLevel;
+    private static long cachedCrosshairAt;
+
     public static void emitGizmos(LevelRenderState levelRenderState) {
         if (UtilityClient.moduleManager == null) return;
 
@@ -42,6 +49,9 @@ public final class EspExtractor {
         Vec3 crosshair = null;
         int tracerColor = esp.getTracerColor();
 
+        // Gather matches, then submit only the nearest few: the per-frame gizmo
+        // count is capped by MAX_ENTITIES_PER_FRAME regardless of crowd size.
+        java.util.List<Entity> matches = new java.util.ArrayList<>();
         for (Entity entity : mc.level.entitiesForRendering()) {
             if (entity == mc.player) continue;
             if (!entity.isAlive()) continue;
@@ -50,7 +60,14 @@ public final class EspExtractor {
             Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
             if (id == null) continue;
             if (!filter.contains(id.toString())) continue;
+            matches.add(entity);
+        }
+        if (matches.size() > MAX_ENTITIES_PER_FRAME) {
+            matches.sort(java.util.Comparator.comparingDouble(e -> e.distanceToSqr(camPos)));
+            matches = matches.subList(0, MAX_ENTITIES_PER_FRAME);
+        }
 
+        for (Entity entity : matches) {
             // Friends read green, everyone else keeps the configured colour, so a
             // friend is never mistaken for a target in a crowded fight.
             int boxColor;
@@ -83,11 +100,26 @@ public final class EspExtractor {
         Vec3 look = mc.player.getViewVector(partialTick);
         double reach = 128.0;
 
-        HitResult hit = mc.player.pick(reach, partialTick, false);
-        if (hit != null && hit.getType() != HitResult.Type.MISS) {
-            return hit.getLocation();
+        // The 128-block pick is the expensive part of tracers: while the view is
+        // unchanged reuse the cached hit instead of raycasting every frame.
+        long now = System.nanoTime();
+        if (cachedCrosshairPoint != null && now - cachedCrosshairAt <= CROSSHAIR_CACHE_NANOS
+                && cachedCrosshairLevel == mc.level
+                && cachedCrosshairEye != null && cachedCrosshairLook != null
+                && eye.distanceToSqr(cachedCrosshairEye) < 1.0E-8
+                && look.distanceToSqr(cachedCrosshairLook) < 1.0E-8) {
+            return cachedCrosshairPoint;
         }
-        return eye.add(look.scale(reach));
+
+        HitResult hit = mc.player.pick(reach, partialTick, false);
+        Vec3 point = hit != null && hit.getType() != HitResult.Type.MISS
+                ? hit.getLocation() : eye.add(look.scale(reach));
+        cachedCrosshairEye = eye;
+        cachedCrosshairLook = look;
+        cachedCrosshairPoint = point;
+        cachedCrosshairLevel = mc.level;
+        cachedCrosshairAt = now;
+        return point;
     }
 
     static void drawBoxEdges(AABB b, int color) {

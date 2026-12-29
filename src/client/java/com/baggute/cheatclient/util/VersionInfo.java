@@ -103,10 +103,7 @@ public final class VersionInfo {
 
     static boolean isBareRelease(String version) {
         if (version == null || version.isEmpty() || UNKNOWN.equals(version)) return false;
-        String core = version;
-        int plus = core.indexOf('+');
-        if (plus >= 0) core = core.substring(0, plus);
-        return core.indexOf('-') < 0;
+        return version.indexOf('-') < 0 && version.indexOf('+') < 0;
     }
 
     /** One-line identity: {@code UtilityClient v1.0.0 (GitHub Release)}. */

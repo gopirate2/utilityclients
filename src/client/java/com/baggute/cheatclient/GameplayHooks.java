@@ -26,30 +26,43 @@ public final class GameplayHooks {
                 && UtilityClient.moduleManager.getByName(name).isEnabled();
     }
     public static Object lightmapOption(Object option) {
-        OptionInstance<?> instance = (OptionInstance<?>) option;
-        return lightmapOption(option, instance.get());
+        try {
+            if (!(option instanceof OptionInstance<?> instance)) return null;
+            return lightmapOption(option, instance.get());
+        } catch (Throwable failure) {
+            report("lightmap option", failure);
+            return null;
+        }
     }
     /** WrapOperation form: preserve the original call's value instead of re-invoking get(). */
     public static Object lightmapOption(Object option, Object originalValue) {
-        OptionInstance<?> instance = (OptionInstance<?>) option;
-        Minecraft mc = Minecraft.getInstance();
-        if (mc != null && mc.options != null && instance == mc.options.gamma() && enabled("Fullbright"))
-            return ((Fullbright) UtilityClient.moduleManager.getByName("Fullbright")).effectiveLevel();
-        if (mc != null && mc.options != null && instance == mc.options.sensitivity() && !UtilityClient.isUnloaded()
-                && UtilityClient.moduleManager != null && UtilityClient.moduleManager.getByName("Zoom") instanceof Zoom zoom)
-            return zoom.sensitivity(originalValue instanceof Number number ? number.doubleValue() : 0.5);
-        return originalValue;
+        try {
+            if (!(option instanceof OptionInstance<?> instance)) return originalValue;
+            if (UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return originalValue;
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.options != null && instance == mc.options.gamma()
+                    && UtilityClient.moduleManager.getByName("Fullbright") instanceof Fullbright fullbright
+                    && fullbright.isEnabled())
+                return fullbright.effectiveLevel();
+            if (mc != null && mc.options != null && instance == mc.options.sensitivity()
+                    && UtilityClient.moduleManager.getByName("Zoom") instanceof Zoom zoom)
+                return zoom.sensitivity(originalValue instanceof Number number ? number.doubleValue() : 0.5);
+            return originalValue;
+        } catch (Throwable failure) {
+            report("lightmap option", failure);
+            return originalValue;
+        }
     }
     public static void freezeInput(Object input) {
-        if (!enabled("Freecam") || !(input instanceof net.minecraft.client.player.ClientInput controls)) return;
-        controls.keyPresses = Input.EMPTY;
         try {
+            if (!enabled("Freecam") || !(input instanceof net.minecraft.client.player.ClientInput controls)) return;
+            controls.keyPresses = Input.EMPTY;
             if (!inputResolved) {
                 movementField = net.minecraft.client.player.ClientInput.class.getDeclaredField("moveVector");
                 movementField.setAccessible(true); inputResolved = true;
             }
             movementField.set(controls, Vec2.ZERO);
-        } catch (ReflectiveOperationException failure) { report("freecam input", failure); }
+        } catch (Throwable failure) { report("freecam input", failure); }
     }
     public static boolean turn(Object entity, double yaw, double pitch) {
         if (!enabled("Freecam") || entity != Minecraft.getInstance().player) return false;
@@ -58,8 +71,9 @@ public final class GameplayHooks {
         return true;
     }
     public static void camera(Object camera) {
-        if (!enabled("Freecam")) return;
+        if (camera == null) return;
         try {
+            if (!enabled("Freecam")) return;
             if (!cameraResolved) {
                 cameraPosition = net.minecraft.client.Camera.class.getDeclaredMethod("setPosition", double.class, double.class, double.class);
                 cameraRotation = net.minecraft.client.Camera.class.getDeclaredMethod("setRotation", float.class, float.class);
@@ -67,7 +81,7 @@ public final class GameplayHooks {
             }
             cameraPosition.invoke(camera, Freecam.camPos.x, Freecam.camPos.y, Freecam.camPos.z);
             cameraRotation.invoke(camera, Freecam.camYaw, Freecam.camPitch);
-        } catch (ReflectiveOperationException failure) { report("freecam camera", failure); }
+        } catch (Throwable failure) { report("freecam camera", failure); }
     }
     public static float stepHeight(float vanilla, Object entity) {
         if (entity != Minecraft.getInstance().player || !enabled("StepUp")) return vanilla;

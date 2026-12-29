@@ -23,6 +23,10 @@ public final class IndicatorExtractor {
 
         HealthIndicators h = (HealthIndicators) UtilityClient.moduleManager.getByName("HealthIndicators");
         ArmorIndicators a = (ArmorIndicators) UtilityClient.moduleManager.getByName("ArmorIndicators");
+        boolean healthOn = h != null && h.isEnabled();
+        boolean armorOn = a != null && a.isEnabled();
+        // Neither indicator enabled: skip the candidate list and the entity scan.
+        if (!healthOn && !armorOn) return;
         Vec3 cam = state.cameraRenderState.pos;
         float partialTick = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
 
@@ -41,24 +45,39 @@ public final class IndicatorExtractor {
             candidates.sort(java.util.Comparator.comparingDouble(e -> e.distanceToSqr(cam)));
             candidates = candidates.subList(0, MAX_ENTITIES_PER_FRAME);
         }
-        for (LivingEntity le : candidates) {
-            double distSq = le.distanceToSqr(cam);
-            Vec3 position = le.getPosition(partialTick);
-            double y = position.y + le.getBbHeight() + 0.15;
+        quadsRemaining = MAX_QUADS_PER_FRAME;
+        frameBudgetActive = true;
+        try {
+            for (LivingEntity le : candidates) {
+                double distSq = le.distanceToSqr(cam);
+                Vec3 position = le.getPosition(partialTick);
+                double y = position.y + le.getBbHeight() + 0.15;
 
-            if (h != null && h.isEnabled() && (!h.playersOnly.get() || le instanceof Player) && distSq <= h.getRange() * h.getRange()) {
-                hearts(new Vec3(position.x, y + .6, position.z), state.cameraRenderState.orientation,
-                        le.getHealth(), le.getMaxHealth(), le.getAbsorptionAmount(), h.getScale(), h.getColor());
-            }
+                if (healthOn && (!h.playersOnly.get() || le instanceof Player) && distSq <= h.getRange() * h.getRange()) {
+                    hearts(new Vec3(position.x, y + .6, position.z), state.cameraRenderState.orientation,
+                            le.getHealth(), le.getMaxHealth(), le.getAbsorptionAmount(), h.getScale(), h.getColor());
+                }
 
-            if (a != null && a.isEnabled() && (!a.playersOnly.get() || le instanceof Player) && distSq <= a.getRange() * a.getRange()) {
-                icons(new Vec3(position.x, y + .2, position.z), state.cameraRenderState.orientation,
-                        le.getArmorValue(), 20, 0, a.getScale(), a.getColor(), ARMOR_RUNS);
+                if (armorOn && (!a.playersOnly.get() || le instanceof Player) && distSq <= a.getRange() * a.getRange()) {
+                    icons(new Vec3(position.x, y + .2, position.z), state.cameraRenderState.orientation,
+                            le.getArmorValue(), 20, 0, a.getScale(), a.getColor(), ARMOR_RUNS);
+                }
             }
+        } finally {
+            frameBudgetActive = false;
         }
     }
 
     private static final int MAX_ENTITIES_PER_FRAME = 24;
+    /**
+     * Global per-frame ceiling on emitted indicator quads (one icon is ~15 quads).
+     * A full health + absorption bar is ~900 quads, so 2048 keeps a few entities
+     * readable while bounding the worst case regardless of crowd size. Must stay
+     * above the ActivationChecks fixture (168 quads for an 11-icon heart bar).
+     */
+    private static final int MAX_QUADS_PER_FRAME = 2048;
+    private static int quadsRemaining = MAX_QUADS_PER_FRAME;
+    private static boolean frameBudgetActive;
 
     private static double maxRangeSq(HealthIndicators h, ArmorIndicators a) {
         double range = 0;
@@ -109,14 +128,22 @@ public final class IndicatorExtractor {
                               float absorption, double scale, int color, Run[] runs) {
         if (!Float.isFinite(health) || !Float.isFinite(maximum) || !Float.isFinite(absorption)
                 || !Double.isFinite(scale) || scale <= 0) return;
+        // Direct calls (tests, other renderers) get their own full budget; only
+        // emit() shares one budget across all entities in a frame.
+        if (!frameBudgetActive) quadsRemaining = MAX_QUADS_PER_FRAME;
         int normal = Math.max(1, Math.min(100, (int) Math.ceil(maximum / 2)));
         int extra = Math.max(0, Math.min(20, (int) Math.ceil(absorption / 2)));
         double pixel = .028 * scale;
         var q = orientation == null ? new org.joml.Quaternionf() : orientation;
         org.joml.Vector3f right = new org.joml.Vector3f(1,0,0).rotate(q);
         org.joml.Vector3f up = new org.joml.Vector3f(0,1,0).rotate(q);
-        Vec3 r = new Vec3(right.x, right.y, right.z), u = new Vec3(up.x, up.y, up.z);
+        double rx = right.x, ry = right.y, rz = right.z;
+        double ux = up.x, uy = up.y, uz = up.z;
+        double ox = origin.x, oy = origin.y, oz = origin.z;
         for (int index = 0; index < normal + extra; index++) {
+            // Each icon needs up to 2 quads per run (the half-heart split breaks one
+            // interior run in two); never emit a partial one.
+            if (quadsRemaining < runs.length * 2) return;
             int row = index / 10, column = index % 10;
             int rowCount = Math.min(10, normal + extra - row * 10);
             float remaining = index < normal ? health - index * 2 : absorption - (index - normal) * 2;
@@ -124,19 +151,26 @@ public final class IndicatorExtractor {
             int tint = index < normal ? color : 0xFFFFCC32;
             double left = (column * 8 - (rowCount * 8 - 1) / 2.0) * pixel;
             // One quad per run of same-kind pixels in a row instead of one per pixel:
-            // identical icon, far fewer gizmo submissions and Vec3 temporaries.
+            // identical icon, far fewer gizmo submissions. Run spans are precomputed
+            // and the four corners are built straight from the rotated basis, with no
+            // chained Vec3 temporaries per quad.
             for (Run run : runs) {
                 int from = run.x0(), to = run.x1();
+                double yTop = (-row * 8 - run.py()) * pixel;
+                double yBottom = yTop - pixel;
                 while (from <= to) {
                     int end = to;
                     if (fill == 1 && !run.edge() && from <= 3 && to > 3) end = 3; // half heart: left half tinted
                     int pixelColor = run.edge() ? 0xEE171717 : (fill == 2 || (fill == 1 && from <= 3)) ? tint : 0xBB542929;
-                    double yOff = (-row * 8 - run.py()) * pixel;
-                    Vec3 a = origin.add(r.scale(left + from * pixel)).add(u.scale(yOff));
-                    Vec3 b = a.add(r.scale((end - from + 1) * pixel));
-                    Vec3 c = b.add(u.scale(-pixel));
-                    Vec3 d = a.add(u.scale(-pixel));
-                    Gizmos.rect(a, b, c, d, GizmoStyle.fill(pixelColor)).setAlwaysOnTop();
+                    double xa = left + from * pixel, xb = left + (end + 1) * pixel;
+                    double ax = ox + rx * xa + ux * yTop, ay = oy + ry * xa + uy * yTop, az = oz + rz * xa + uz * yTop;
+                    double bx = ox + rx * xb + ux * yTop, by = oy + ry * xb + uy * yTop, bz = oz + rz * xb + uz * yTop;
+                    double cx = ox + rx * xb + ux * yBottom, cy = oy + ry * xb + uy * yBottom, cz = oz + rz * xb + uz * yBottom;
+                    double dx = ox + rx * xa + ux * yBottom, dy = oy + ry * xa + uy * yBottom, dz = oz + rz * xa + uz * yBottom;
+                    if (quadsRemaining <= 0) return;
+                    Gizmos.rect(new Vec3(ax, ay, az), new Vec3(bx, by, bz), new Vec3(cx, cy, cz), new Vec3(dx, dy, dz),
+                            GizmoStyle.fill(pixelColor)).setAlwaysOnTop();
+                    quadsRemaining--;
                     from = end + 1;
                 }
             }

@@ -108,10 +108,13 @@ public final class PanicHandler {
 
     private static void fire() {
         ScreenBypass.togglePanic();
-        Minecraft mc = Minecraft.getInstance();
-        if (mc != null && mc.gui != null) {
-            // The GUI opened on press; a panic frame must not show it.
-            mc.gui.setScreen(null);
+        if (ScreenBypass.panicHidden()) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.gui != null) {
+                // The GUI opened on press; a panic frame must not show it. Un-panicking
+                // leaves whatever menu the player has open alone.
+                mc.gui.setScreen(null);
+            }
         }
         if (com.baggute.cheatclient.UtilityClient.moduleManager != null) {
             com.baggute.cheatclient.module.misc.Notifications.push(

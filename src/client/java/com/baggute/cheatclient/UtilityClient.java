@@ -68,7 +68,7 @@ public class UtilityClient implements ClientModInitializer {
      * <p>Ordered: modules first (so nothing keeps ticking), then the overlay
      * window, then the flag that silences every entry point.
      */
-    public static void unload() {
+    public static synchronized void unload() {
         if (unloaded) return;
         unloaded = true;
         try {
@@ -88,7 +88,13 @@ public class UtilityClient implements ClientModInitializer {
             // Persist the enabled state the user was actually running with before the
             // teardown loop disables every remaining module; saving afterwards would
             // store an all-disabled config and lose the module selection on next launch.
-            if (configManager != null) configManager.save();
+            if (configManager != null) {
+                try {
+                    configManager.save();
+                } catch (Throwable failure) {
+                    LOGGER.warn("[UtilityClient] config save failed during unload", failure);
+                }
+            }
             if (moduleManager != null) {
                 // Fully qualified: an unqualified Module resolves to java.lang.Module
                 // in this file, which is not what the module list holds.
@@ -111,9 +117,21 @@ public class UtilityClient implements ClientModInitializer {
             } catch (Throwable failure) {
                 LOGGER.warn("[UtilityClient] stealth release failed during unload", failure);
             }
-            ContainerMouseHooks.clear();
-            if (moduleManager != null) moduleManager.closeCustomModules();
-            com.baggute.cheatclient.render.HudOverlay.shutdown();
+            try {
+                ContainerMouseHooks.clear();
+            } catch (Throwable failure) {
+                LOGGER.warn("[UtilityClient] mouse hook cleanup failed during unload", failure);
+            }
+            try {
+                if (moduleManager != null) moduleManager.closeCustomModules();
+            } catch (Throwable failure) {
+                LOGGER.warn("[UtilityClient] custom module cleanup failed during unload", failure);
+            }
+            try {
+                com.baggute.cheatclient.render.HudOverlay.shutdown();
+            } catch (Throwable failure) {
+                LOGGER.warn("[UtilityClient] HUD overlay shutdown failed during unload", failure);
+            }
             LOGGER.info("[UtilityClient] unloaded");
         }
     }

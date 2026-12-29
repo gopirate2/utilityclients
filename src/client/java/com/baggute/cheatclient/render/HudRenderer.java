@@ -305,20 +305,33 @@ public final class HudRenderer {
                 Nametags tags = module("Nametags") instanceof Nametags n && n.isEnabled() ? n : null;
                 if (tags == null) break;
                 double range = tags.getRange();
-                java.util.List<String> rows = new java.util.ArrayList<>();
+                int limit = Math.max(0, tags.maxEntries());
+                // Bounded top-N: keep only the lexicographically smallest `limit`
+                // rows in a max-heap, so memory stays O(limit) and the final sort
+                // is bounded by maxEntries instead of sorting every nearby player.
+                java.util.PriorityQueue<String> top = new java.util.PriorityQueue<>(
+                        limit + 1, java.util.Comparator.reverseOrder());
+                boolean any = false;
                 for (var entity : mc.level.entitiesForRendering()) {
                     if (!(entity instanceof net.minecraft.world.entity.player.Player p) || p == mc.player) continue;
                     double dist = p.distanceTo(mc.player);
                     if (dist > range) continue;
+                    any = true;
                     StringBuilder row = new StringBuilder(p.getName().getString());
                     if (tags.showHealth()) row.append(" ").append((int) Math.ceil(p.getHealth())).append("h");
                     row.append(" ").append(String.format("%.1fm", dist));
-                    rows.add(row.toString());
+                    String text = row.toString();
+                    if (top.size() < limit) {
+                        top.add(text);
+                    } else if (limit > 0 && text.compareTo(top.peek()) < 0) {
+                        top.poll();
+                        top.add(text);
+                    }
                 }
+                if (!any) { lines.add("nobody nearby"); break; }
+                java.util.List<String> rows = new java.util.ArrayList<>(top);
                 java.util.Collections.sort(rows);
-                int limit = Math.min(rows.size(), tags.maxEntries());
-                for (int i = 0; i < limit; i++) lines.add(rows.get(i));
-                if (rows.isEmpty()) lines.add("nobody nearby");
+                lines.addAll(rows);
             }
             case TARGET_HUD -> {
                 TargetHud hudModule = module("TargetHud") instanceof TargetHud t && t.isEnabled() ? t : null;

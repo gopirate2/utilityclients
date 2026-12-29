@@ -182,10 +182,16 @@ public class ModuleManager {
                     || !names.add(module.getName().toLowerCase(java.util.Locale.ROOT)))
                 throw new IllegalArgumentException("Invalid or duplicate custom module");
             java.util.Set<String> settings = new java.util.HashSet<>();
-            if (module.getSettings().size() > 64) throw new IllegalArgumentException("Too many settings");
-            for (Setting setting : module.getSettings()) if (setting == null || setting.getName() == null || !settings.add(setting.getName())
-                    || (setting.getName().equals("keybind") && !(setting instanceof KeybindSetting)))
-                throw new IllegalArgumentException("Invalid or duplicate custom setting");
+            boolean hasKeybind = false;
+            for (Setting setting : module.getSettings()) {
+                if (setting == null || setting.getName() == null || !settings.add(setting.getName())
+                        || (setting.getName().equals("keybind") && !(setting instanceof KeybindSetting)))
+                    throw new IllegalArgumentException("Invalid or duplicate custom setting");
+                if (setting instanceof KeybindSetting && "keybind".equals(setting.getName())) hasKeybind = true;
+            }
+            // Validate before mutating: the auto-inserted keybind counts toward the cap too.
+            if (module.getSettings().size() + (hasKeybind ? 0 : 1) > 64)
+                throw new IllegalArgumentException("Too many settings");
         }
         for (Module module : batch) ensureKeybind(module);
         for (Module module : batch) register(module);

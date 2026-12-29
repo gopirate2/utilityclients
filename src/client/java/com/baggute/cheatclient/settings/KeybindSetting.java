@@ -61,14 +61,18 @@ public final class KeybindSetting extends Setting {
     @Override
     public void fromJson(JsonElement element) {
         if (element == null) return;
-        if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()) {
-            setKey(element.getAsInt());
-        } else if (element.isJsonObject()) {
-            JsonObject object = element.getAsJsonObject();
-            JsonElement key = object.get("key");
-            if (key != null && key.isJsonPrimitive() && key.getAsJsonPrimitive().isNumber()) setKey(key.getAsInt());
-            JsonElement held = object.get("held");
-            if (held != null && held.isJsonPrimitive() && held.getAsJsonPrimitive().isBoolean()) setHeld(held.getAsBoolean());
+        try {
+            if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()) {
+                setKey(element.getAsInt());
+            } else if (element.isJsonObject()) {
+                JsonObject object = element.getAsJsonObject();
+                JsonElement key = object.get("key");
+                if (key != null && key.isJsonPrimitive() && key.getAsJsonPrimitive().isNumber()) setKey(key.getAsInt());
+                JsonElement held = object.get("held");
+                if (held != null && held.isJsonPrimitive() && held.getAsJsonPrimitive().isBoolean()) setHeld(held.getAsBoolean());
+            }
+        } catch (RuntimeException ignored) {
+            // Out-of-range numeric literals (e.g. 1e2147483648) overflow int; keep the current bind.
         }
     }
 }

@@ -237,8 +237,12 @@ public class Triggerbot extends Module {
         Stealth.setSprinting(mc, sprinting);
     }
     private void restoreSprint(Minecraft mc) {
-        if (sprintOwner == mc.player && mc.player != null && mc.options != null && mc.gui.screen() == null
-                && !mc.isPaused() && mc.options.keyUp.isDown() && !mc.player.isShiftKeyDown()
+        restoreSprint(mc, false);
+    }
+    private void restoreSprint(Minecraft mc, boolean bypassScreen) {
+        if (sprintOwner == mc.player && mc.player != null && mc.options != null
+                && (bypassScreen || (mc.gui.screen() == null && !mc.isPaused()))
+                && mc.options.keyUp.isDown() && !mc.player.isShiftKeyDown()
                 && !mc.player.isUsingItem()) sendSprint(mc, true);
         sprintOwner = null; wTapRestoreTicks = -1;
     }
@@ -276,9 +280,10 @@ public class Triggerbot extends Module {
     @Override
     protected void onDisable() {
         // A W-tap left half-finished would leave the player unsprinted with no
-        // restore coming, because the tick loop stops with the module.
+        // restore coming, because the tick loop stops with the module. The GUI
+        // screen that triggered the disable must not suppress the restore.
         Minecraft mc = Minecraft.getInstance();
-        restoreSprint(mc);
+        restoreSprint(mc, true);
         wTapRestoreTicks = -1;
         UtilityClient.LOGGER.info("[Triggerbot] disabled");
     }

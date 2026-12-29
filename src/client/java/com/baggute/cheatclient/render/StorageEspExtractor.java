@@ -20,10 +20,14 @@ public final class StorageEspExtractor {
     private static final int MAX_ENTRIES = 1000;
     /** Chunks inspected per frame while a scan is in progress (bounds the hitch). */
     private static final int CHUNKS_PER_FRAME = 48;
+    /** Boxes submitted per frame; the nearest entries win so a dense room stays bounded. */
+    private static final int MAX_DRAWN_PER_FRAME = 256;
 
     private static final List<Entry> found = new ArrayList<>();
     /** Entries of the in-progress scan; swapped into {@link #found} on completion. */
     private static final List<Entry> pending = new ArrayList<>();
+    /** In-radius, enabled entries for the current frame (scratch; refilled each frame). */
+    private static final List<Entry> visible = new ArrayList<>();
     private static long lastScanMs = 0L;
     private static int lastChunkX = Integer.MIN_VALUE;
     private static int lastChunkZ = Integer.MIN_VALUE;
@@ -41,6 +45,7 @@ public final class StorageEspExtractor {
     public static void reset() {
         found.clear();
         pending.clear();
+        visible.clear();
         lastScanMs = 0L;
         lastChunkX = lastChunkZ = Integer.MIN_VALUE;
         lastScanRadius = -1;
@@ -76,13 +81,23 @@ public final class StorageEspExtractor {
         if (scanning) advanceScan(mc, mod);
 
         double radiusSq = (double) radius * radius;
+        visible.clear();
         for (Entry e : found) {
             if (e.pos().distSqr(center) > radiusSq) continue;
             // Colour/type enabled flags are read live so a setting toggle takes
             // effect immediately instead of waiting for the next rescan.
-            int color = mod.getColorFor(e.block());
-            if (color == 0) continue;
-            drawBox(e.pos(), color);
+            if (mod.getColorFor(e.block()) == 0) continue;
+            visible.add(e);
+        }
+        if (visible.size() > MAX_DRAWN_PER_FRAME) {
+            // Bound the 12-lines-per-entry submission cost to the nearest boxes
+            // even when the cache holds the full MAX_ENTRIES.
+            visible.sort(java.util.Comparator.comparingDouble(e -> e.pos().distSqr(center)));
+        }
+        int drawn = Math.min(visible.size(), MAX_DRAWN_PER_FRAME);
+        for (int i = 0; i < drawn; i++) {
+            Entry e = visible.get(i);
+            drawBox(e.pos(), mod.getColorFor(e.block()));
         }
     }
 

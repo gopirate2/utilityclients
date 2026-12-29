@@ -682,7 +682,7 @@ public final class Stealth {
     public static net.minecraft.world.InteractionResult useItem(Minecraft mc, InteractionHand hand) {
         if (!canInteract(mc)) return net.minecraft.world.InteractionResult.FAIL;
         net.minecraft.world.InteractionResult result = mc.gameMode.useItem(mc.player, hand);
-        markInteraction();
+        if (result != net.minecraft.world.InteractionResult.FAIL) markInteraction();
         return result;
     }
 

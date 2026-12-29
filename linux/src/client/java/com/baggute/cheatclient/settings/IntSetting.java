@@ -10,6 +10,9 @@ public final class IntSetting extends Setting {
 
     public IntSetting(String name, String description, int value, int min, int max) {
         super(name, description);
+        if (min > max) {
+            throw new IllegalArgumentException("Invalid bounds for " + name + ": [" + min + ", " + max + "]");
+        }
         this.min = min;
         this.max = max;
         set(value);

@@ -712,3 +712,64 @@ Known residual (design note, not changed): `Speed` and the survival `Flight` bra
 acceleration; effective speed can exceed the module ceiling. `WaterWalk` still lifts only to
 the surface of the fluid block at the feet in multi-block water. `Flight` reads `mc.options`
 without a null guard in its key path.
+
+## 16. Round-21 follow-up audit (core, render budgets, stealth, combat, settings)
+
+### Core / config
+- `LateBridge`: `explosionImpulse` validates the packet type and player, and `scaleMotion`,
+  `applyKnockback`, `delayMovement`, seed hooks and `flushMovement` guard unloaded state and
+  contain `Throwable`; `onHudRender`/`onSubmitFeatures` return early when unloaded and run
+  their visibility checks inside the try.
+- `GameplayHooks`: `OptionInstance` casts use `instanceof`; reflective input/camera hooks catch
+  `Throwable` and return the original value without re-entering `get()`.
+- `UtilityClient.unload()` is `synchronized` and every teardown step (config save,
+  `ContainerMouseHooks.clear`, `closeCustomModules`, `HudOverlay.shutdown`) is isolated so a
+  failure cannot skip later cleanup.
+- `ConfigManager`: a single streaming `readBounded` enforces the 2 MiB cap for presets,
+  descriptions and `load`; rollback catches `Throwable`. `ClientErrors.REPORTED` is bounded
+  (synchronized 256-entry map). `ModuleManager.registerCustom` validates names, duplicate
+  settings and the 64-setting cap (including the auto keybind) before mutating any module.
+
+### Render budgets / robustness
+- `IndicatorExtractor`: per-frame 2048-quad budget, no partial icon emission (conservative
+  `runs.length * 2` bound for half-heart splits), early return when both modules are off,
+  precomputed run spans with direct corner math.
+- `EspExtractor`: nearest-64 entity cap, 50 ms crosshair-pick cache keyed on eye, look and
+  level identity. `StorageEspExtractor`: nearest-256 drawn entries per frame. `HudRenderer`
+  NAMETAGS uses a bounded max-heap top-N instead of sorting every nearby player.
+- `HudOverlay`: `show()` respects `panicHidden` (no 20 Hz show/hide churn); per-widget paint
+  isolation; watermark/ArrayList transforms restored in `finally`; potion row width derived
+  from count text. `StealthInitializer`: no overlay fallback off-Windows, unsupported
+  platforms skip the retry ladder. `StealthNative`: `attempted` resets on failure paths.
+  `PanicHandler`: un-panic no longer closes an open screen.
+
+### Combat / movement
+- `ShieldBreaker`: owns its state through a `Player` field (cleared on player change or null)
+  and re-arms `ownedSlot` when a RETURN swap is refused so the next tick retries.
+- `Reach`: the vanilla-range cache is only recorded for the local player on the client thread
+  and reads the interaction-range attribute directly instead of re-entering the hooked method.
+- `Triggerbot`: teardown passes `bypassScreen=true` to `restoreSprint`, restoring sprint when
+  disabled from ClickGUI during a W-tap while still requiring W held and no item use.
+- `WaterWalk`: a 3-block `MAX_LIFT_DEPTH` caps the raised-surface lift so deep ocean columns
+  are not elevators; `Flight` restores its leases before touching `mc.options` when null.
+
+### Settings / util
+- `KeybindSetting.fromJson` wraps numeric reads (overflow literals no longer abort config
+  load); `IntSetting` rejects `min > max`; `VersionInfo.isBareRelease` rejects `+` build
+  metadata; `Stealth.markInteraction` only runs when `useItem` did not return `FAIL`;
+  `InventoryCommands` matches items by `isSameItemSameComponents`.
+
+Verification after round 21:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r17c.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL (injector-r17a.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r17a.log)
+```
+
+Accepted residual (not changed): `StealthNative.ensureLoaded` resetting `attempted` does not
+by itself retry native load because `ScreenBypass.init()` is one-shot; `ClientErrors` uses
+insertion-order eviction so a very large set of distinct failures could re-log. Both are
+rate-limited/observability only and do not leak or corrupt state.

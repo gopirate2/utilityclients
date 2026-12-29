@@ -29,8 +29,12 @@ public class WaterWalk extends Module {
     /** Height of a full source block; flowing fluid is lower, but the pin only
      *  applies above a source, which is what a player can stand on. */
     private static final double SOURCE_SURFACE = 0.8888;
-    /** A jump larger than this is a teleport or a dimension change, not a bob. */
+    /** An above-surface jump larger than this is a teleport or a dimension change, not a bob. */
     private static final double MAX_SNAP = 1.5;
+    /** Cap on the upward source-fluid scan; bounds work in an arbitrarily tall column. */
+    private static final int MAX_FLUID_SCAN = 256;
+    /** Deepest submerged contact that gets lifted; a deep ocean column must not act as an elevator. */
+    private static final double MAX_LIFT_DEPTH = 3.0;
     /** Largest upward correction per tick, below vanilla's 0.42 jump impulse. */
     private static final double MAX_LIFT = 0.25;
     /** Fraction of the remaining gap closed per tick while at or under the surface. */
@@ -71,7 +75,7 @@ public class WaterWalk extends Module {
             owner = mc.player;
             ownerLevel = mc.level;
         }
-        if (!mc.player.isSprinting()) sprintOwned = false;
+        if (!mc.player.isSprinting()) { sprintOwned = false; sprintApplied = false; }
 
         // A passenger's position belongs to the vehicle and creative flight has its
         // own physics; writing either one fights the game and desyncs the server.
@@ -81,9 +85,11 @@ public class WaterWalk extends Module {
         BlockPos fluid = fluidBlockUnder(mc);
         if (fluid == null) { resetSprint(); return; }
 
-        double surfaceY = fluid.getY() + mc.level.getFluidState(fluid).getHeight(mc.level, fluid) + hoverHeight.get();
+        double surfaceY = fluidSurfaceY(mc, fluid);
         Vec3 pos = mc.player.position();
-        if (Math.abs(pos.y - surfaceY) > MAX_SNAP) { resetSprint(); return; } // teleport, not a bob
+        // Below-surface distance is capped by the scan, so only an above-surface jump is a teleport.
+        if (pos.y - surfaceY > MAX_SNAP) { resetSprint(); return; }
+        if (surfaceY - pos.y > MAX_LIFT_DEPTH) { resetSprint(); return; }
 
         // Never pin into a block: if the space the player would occupy at the target
         // height is obstructed (a ceiling one cell above the water), skip the lift.
@@ -129,9 +135,9 @@ public class WaterWalk extends Module {
         if (mc.player.isPassenger() || mc.player.isSpectator() || mc.player.getAbilities().flying) return false;
         BlockPos fluid = fluidBlockUnder(mc);
         if (fluid == null) return false;
-        double surfaceY = fluid.getY() + mc.level.getFluidState(fluid).getHeight(mc.level, fluid) + hoverHeight.get();
+        double surfaceY = fluidSurfaceY(mc, fluid);
         Vec3 pos = mc.player.position();
-        if (pos.y > surfaceY || surfaceY - pos.y > MAX_SNAP) return false;
+        if (pos.y > surfaceY || surfaceY - pos.y > MAX_LIFT_DEPTH) return false;
         double rise = Math.max(0.0, surfaceY - pos.y);
         var targetBox = mc.player.getBoundingBox().move(0, rise + 0.01, 0);
         return mc.level.noBlockCollision(mc.player, targetBox);
@@ -143,6 +149,23 @@ public class WaterWalk extends Module {
         if (isSource(mc, feet)) return feet;
         BlockPos below = feet.below();
         return isSource(mc, below) ? below : null;
+    }
+
+    /**
+     * Surface Y of the contiguous matching source-fluid column starting at {@code fluid}.
+     * The scan is capped at {@link #MAX_FLUID_SCAN} blocks; a different or non-source
+     * fluid ends the column.
+     */
+    private double fluidSurfaceY(Minecraft mc, BlockPos fluid) {
+        boolean water = mc.level.getFluidState(fluid).is(FluidTags.WATER);
+        BlockPos top = fluid;
+        for (int i = 0; i < MAX_FLUID_SCAN; i++) {
+            BlockPos above = top.above();
+            var state = mc.level.getFluidState(above);
+            if (!state.isSource() || state.is(FluidTags.WATER) != water) break;
+            top = above;
+        }
+        return top.getY() + mc.level.getFluidState(top).getHeight(mc.level, top) + hoverHeight.get();
     }
 
     private boolean isSource(Minecraft mc, BlockPos pos) {

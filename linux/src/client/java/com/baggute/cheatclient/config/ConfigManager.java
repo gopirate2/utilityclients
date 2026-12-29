@@ -13,6 +13,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,6 +23,8 @@ import java.util.Collections;
 import java.util.List;
 
 public final class ConfigManager {
+    private static final int MAX_CONFIG_BYTES = 2 * 1024 * 1024;
+
     private final ModuleManager moduleManager;
     private final Path path;
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
@@ -102,8 +106,7 @@ public final class ConfigManager {
         String safe = sanitize(name);
         if (safe.isEmpty()) throw new IOException("Preset name is empty");
         Path file = presetDir().resolve(safe + ".json");
-        if (Files.size(file) > 2 * 1024 * 1024) throw new IOException("Preset exceeds 2 MiB");
-        JsonElement parsed = JsonParser.parseString(Files.readString(file));
+        JsonElement parsed = JsonParser.parseString(readBounded(file, "Preset"));
         if (!parsed.isJsonObject() || !validateSnapshot(parsed.getAsJsonObject()))
             throw new IOException("Preset contains invalid settings");
         return parsed.getAsJsonObject().deepCopy();
@@ -132,7 +135,7 @@ public final class ConfigManager {
         Path file = presetDir().resolve(safe + ".json");
         if (!Files.exists(file)) return "";
         try {
-            JsonElement parsed = JsonParser.parseString(Files.readString(file));
+            JsonElement parsed = JsonParser.parseString(readBounded(file, "Preset"));
             if (!parsed.isJsonObject()) return "";
             JsonObject meta = parsed.getAsJsonObject().getAsJsonObject("__meta");
             if (meta == null || !meta.has("enabled")) return "";
@@ -251,10 +254,11 @@ public final class ConfigManager {
         try {
             applyValidatedSnapshot(root);
             return true;
-        } catch (RuntimeException failure) {
+        } catch (Throwable failure) {
             try { applyValidatedSnapshot(previous); }
-            catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+            catch (Throwable rollback) { if (rollback != failure) failure.addSuppressed(rollback); }
             UtilityClient.LOGGER.warn("Config application failed; restored the previous snapshot", failure);
+            if (failure instanceof Error error) throw error;
             return false;
         } finally { Notifications.setMuted(false); }
     }
@@ -277,14 +281,37 @@ public final class ConfigManager {
     }
 
     private boolean readFrom(Path source) {
-        if (!Files.exists(source)) return false;
         try {
-            JsonElement parsed = JsonParser.parseString(Files.readString(source));
+            JsonElement parsed = JsonParser.parseString(readBounded(source, "Config"));
             if (!parsed.isJsonObject()) return false;
             return applySnapshot(parsed.getAsJsonObject());
+        } catch (java.nio.file.NoSuchFileException missing) {
+            return false;
         } catch (Exception exception) {
             UtilityClient.LOGGER.error("Failed to load config from {}", source, exception);
             return false;
+        }
+    }
+
+    /** Enforces the two-megabyte cap on the bytes actually read, not a prior stat. */
+    private static String readBounded(Path source, String kind) throws IOException {
+        try (InputStream in = Files.newInputStream(source)) {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(8192);
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            for (int read; (read = in.read(buffer)) != -1; ) {
+                total += read;
+                if (total > MAX_CONFIG_BYTES) throw new IOException(kind + " exceeds 2 MiB");
+                bytes.write(buffer, 0, read);
+            }
+            try {
+                return StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString();
+            } catch (java.nio.charset.CharacterCodingException invalid) {
+                throw new IOException(kind + " is not valid UTF-8", invalid);
+            }
         }
     }
 }

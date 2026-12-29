@@ -65,7 +65,7 @@ public final class InventoryCommands {
         if (owner.containerMenu != owner.inventoryMenu || !owner.inventoryMenu.getCarried().isEmpty() || Stealth.swapBlocked()) return;
         for (int slot = 0; slot < 41; slot++) {
             ItemStack stack = owner.getInventory().getItem(slot);
-            if (!stack.is(item.getItem())) continue;
+            if (!ItemStack.isSameItemSameComponents(stack, item)) continue;
             int count = stack.getCount();
             boolean whole = remaining >= count;
             if (!Stealth.swapSlot(mc, com.baggute.cheatclient.config.KitManager.menuSlotFor(slot), whole ? 1 : 0, ContainerInput.THROW)) return;

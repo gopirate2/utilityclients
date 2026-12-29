@@ -87,6 +87,8 @@ public class ShieldBreaker extends Module {
     private int previousSlot = -1;
     /** Slot the module itself selected; -1 when it does not own the selection. */
     private int ownedSlot = -1;
+    /** Player whose selection the module currently owns; null when nothing is owed. */
+    private Player owner;
     /** True when the player already held the mace; no return swap is owed. */
     private boolean ownedMace;
 
@@ -125,8 +127,26 @@ public class ShieldBreaker extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
+        if (owner != null && owner != mc.player) {
+            // World change or respawn minted a new LocalPlayer: the old slot numbers
+            // mean nothing here, so drop the whole ownership record before any reuse.
+            owner = null;
+            ownedMace = false;
+            ownedSlot = -1;
+            previousSlot = -1;
+            maceSlot = -1;
+            attacksRemaining = 0;
+            swingNext = false;
+            returnWait = 0;
+            enter(State.IDLE);
+        }
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
             state = State.IDLE;
+            owner = null;
+            ownedMace = false;
+            ownedSlot = -1;
+            previousSlot = -1;
+            maceSlot = -1;
             return;
         }
         if (mc.gui.screen() != null || mc.isPaused()) return;
@@ -136,6 +156,7 @@ public class ShieldBreaker extends Module {
             // return swap to make on the player's behalf.
             ownedMace = false;
             ownedSlot = -1;
+            owner = null;
             previousSlot = -1;
             maceSlot = -1;
             attacksRemaining = 0;
@@ -212,15 +233,17 @@ public class ShieldBreaker extends Module {
             previousSlot = -1;
             ownedMace = false;
             ownedSlot = -1;
+            owner = null;
             enter(State.ATTACK);
             return;
         }
         if (!autoSwap.get()) return;
+        owner = mc.player;
         enter(State.EQUIP);
     }
 
     private void tickEquip(Minecraft mc) {
-        if (isMaceHeld(mc)) { enter(State.ATTACK); return; }
+        if (isMaceHeld(mc)) { owner = null; enter(State.ATTACK); return; }
         if (stateTicks > PHASE_TIMEOUT) { abort(); return; }
         // A rotation or an interaction on this tick means the swap waits for the next.
         if (Stealth.swapBlocked() || Stealth.attackedThisTick()) return;
@@ -229,7 +252,7 @@ public class ShieldBreaker extends Module {
         if (maceSlot < 0) { logMissingMace(); abort(); return; }
 
         if (previousSlot < 0) previousSlot = mc.player.getInventory().getSelectedSlot();
-        if (Stealth.swapSlot(mc, maceSlot)) { ownedMace = true; ownedSlot = maceSlot; enter(State.ATTACK); }
+        if (Stealth.swapSlot(mc, maceSlot)) { ownedMace = true; ownedSlot = maceSlot; owner = mc.player; enter(State.ATTACK); }
     }
 
     private void tickAttack(Minecraft mc) {
@@ -286,6 +309,7 @@ public class ShieldBreaker extends Module {
             maceSlot = -1;
             ownedMace = false;
             ownedSlot = -1;
+            owner = null;
             enter(State.IDLE);
             return;
         }
@@ -299,18 +323,23 @@ public class ShieldBreaker extends Module {
 
         int back = previousSlot;
         previousSlot = -1;
-        maceSlot = -1;
         ownedMace = false;
         ownedSlot = -1;
+        owner = null;
 
-        if (back == mc.player.getInventory().getSelectedSlot()) { enter(State.IDLE); return; }
+        if (back == mc.player.getInventory().getSelectedSlot()) { maceSlot = -1; enter(State.IDLE); return; }
 
         if (Stealth.swapSlot(mc, back)) {
+            maceSlot = -1;
             enter(State.IDLE);
         } else {
-            // Arbiter refused: keep the target slot and retry on the next tick.
+            // Arbiter refused: keep the mace slot owned and the return target so the
+            // next tick retries instead of dropping RETURN on the ownedSlot < 0 guard.
             previousSlot = back;
             ownedMace = true;
+            ownedSlot = mc.player.getInventory().getSelectedSlot();
+            maceSlot = ownedSlot;
+            owner = mc.player;
         }
     }
 
@@ -336,6 +365,7 @@ public class ShieldBreaker extends Module {
             maceSlot = -1;
             ownedMace = false;
             ownedSlot = -1;
+            owner = null;
             enter(State.IDLE);
         }
     }
@@ -460,6 +490,7 @@ public class ShieldBreaker extends Module {
         maceSlot = -1;
         previousSlot = -1;
         ownedSlot = -1;
+        owner = null;
         ownedMace = false;
         lastTarget = null;
         targetWasBlocking = false;
@@ -473,7 +504,7 @@ public class ShieldBreaker extends Module {
     protected void onDisable() {
         Minecraft mc = Minecraft.getInstance();
         Stealth.cancelDirected(mc, this);
-        if (mc.player != null && ownedMace && ownedSlot >= 0 && previousSlot >= 0
+        if (mc.player != null && mc.player == owner && ownedMace && ownedSlot >= 0 && previousSlot >= 0
                 && mc.player.getInventory().getSelectedSlot() == ownedSlot
                 && ownedSlot != previousSlot) {
             Stealth.restoreSlot(mc, previousSlot);
@@ -485,6 +516,7 @@ public class ShieldBreaker extends Module {
         maceSlot = -1;
         previousSlot = -1;
         ownedSlot = -1;
+        owner = null;
         ownedMace = false;
         UtilityClient.LOGGER.info("[ShieldBreaker] disabled");
     }

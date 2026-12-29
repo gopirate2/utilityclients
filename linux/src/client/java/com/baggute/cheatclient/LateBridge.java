@@ -37,6 +37,7 @@ public final class LateBridge {
 
     /** HUD: {@code Hud#extractRenderState}, tail. */
     public static void onHudRender(Object graphics) {
+        if (UtilityClient.isUnloaded()) return;
         if (!(graphics instanceof GuiGraphicsExtractor extractor)) return;
         if (UtilityClient.moduleManager == null) return;
         try {
@@ -48,10 +49,16 @@ public final class LateBridge {
 
     /** World: {@code LevelRenderer#submitFeatures}, head. */
     public static void onSubmitFeatures(Object state) {
+        if (UtilityClient.isUnloaded()) return;
         if (!(state instanceof LevelRenderState renderState)) return;
         if (UtilityClient.moduleManager == null) return;
-        if (com.baggute.cheatclient.module.misc.StreamProof.hidingFromCapture()) return;
-        if (ScreenBypass.worldHidden()) return;
+        try {
+            if (com.baggute.cheatclient.module.misc.StreamProof.hidingFromCapture()) return;
+            if (ScreenBypass.worldHidden()) return;
+        } catch (Throwable failure) {
+            debug("world visibility", failure);
+            return;
+        }
         try {
             EspExtractor.emitGizmos(renderState);
         } catch (Throwable failure) {
@@ -167,46 +174,94 @@ public final class LateBridge {
     }
 
     public static Object scaleMotion(Object entity, Object motion) {
+        if (UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return motion;
         if (!(entity instanceof net.minecraft.world.entity.Entity self)
                 || !(motion instanceof net.minecraft.world.phys.Vec3 vector)) return motion;
-        return com.baggute.cheatclient.module.combat.Velocity.apply(self, vector);
+        try {
+            return com.baggute.cheatclient.module.combat.Velocity.apply(self, vector);
+        } catch (Throwable failure) {
+            debug("motion scaling", failure);
+            return motion;
+        }
     }
 
     public static void applyKnockback(Object entity, double x, double y, double z) {
+        if (UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return;
         if (!(entity instanceof net.minecraft.world.entity.Entity self)) return;
-        var base = self.getDeltaMovement();
-        var impulse = new net.minecraft.world.phys.Vec3(x, y, z).subtract(base);
-        self.setDeltaMovement(base.add(com.baggute.cheatclient.module.combat.Velocity.apply(self, impulse)));
+        try {
+            var base = self.getDeltaMovement();
+            var impulse = new net.minecraft.world.phys.Vec3(x, y, z).subtract(base);
+            self.setDeltaMovement(base.add(com.baggute.cheatclient.module.combat.Velocity.apply(self, impulse)));
+        } catch (Throwable failure) {
+            debug("knockback", failure);
+        }
     }
 
     public static java.util.Optional<net.minecraft.world.phys.Vec3> explosionImpulse(Object packet) {
-        var explosion = (net.minecraft.network.protocol.game.ClientboundExplodePacket) packet;
-        return explosion.playerKnockback().map(v -> com.baggute.cheatclient.module.combat.Velocity.apply(Minecraft.getInstance().player, v));
+        if (UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return java.util.Optional.empty();
+        if (!(packet instanceof net.minecraft.network.protocol.game.ClientboundExplodePacket explosion)) return java.util.Optional.empty();
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.player == null) return java.util.Optional.empty();
+            return explosion.playerKnockback().map(v -> com.baggute.cheatclient.module.combat.Velocity.apply(mc.player, v));
+        } catch (Throwable failure) {
+            debug("explosion impulse", failure);
+            return java.util.Optional.empty();
+        }
     }
 
     public static void onSeedChunk(Object packet) {
-        if (!UtilityClient.LATE_INIT || UtilityClient.isUnloaded()) return;
-        if (packet instanceof net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket chunk)
-            kaptainwutax.seedcrackerX.SeedRuntime.chunk(chunk);
+        if (!UtilityClient.LATE_INIT || UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return;
+        try {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket chunk)
+                kaptainwutax.seedcrackerX.SeedRuntime.chunk(chunk);
+        } catch (Throwable failure) {
+            debug("seed chunk", failure);
+        }
     }
     public static void onSeedLogin(Object packet) {
-        if (!UtilityClient.LATE_INIT || UtilityClient.isUnloaded()) return;
-        if (packet instanceof net.minecraft.network.protocol.game.ClientboundLoginPacket login)
-            kaptainwutax.seedcrackerX.SeedRuntime.login(login.commonPlayerSpawnInfo().seed());
+        if (!UtilityClient.LATE_INIT || UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return;
+        try {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundLoginPacket login)
+                kaptainwutax.seedcrackerX.SeedRuntime.login(login.commonPlayerSpawnInfo().seed());
+        } catch (Throwable failure) {
+            debug("seed login", failure);
+        }
     }
     public static void onSeedRespawn(Object packet) {
-        if (!UtilityClient.LATE_INIT || UtilityClient.isUnloaded()) return;
-        if (packet instanceof net.minecraft.network.protocol.game.ClientboundRespawnPacket respawn)
-            kaptainwutax.seedcrackerX.SeedRuntime.dimension(respawn.commonPlayerSpawnInfo().seed(), true);
+        if (!UtilityClient.LATE_INIT || UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return;
+        try {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundRespawnPacket respawn)
+                kaptainwutax.seedcrackerX.SeedRuntime.dimension(respawn.commonPlayerSpawnInfo().seed(), true);
+        } catch (Throwable failure) {
+            debug("seed respawn", failure);
+        }
     }
     public static void onSeedTick() {
-        if (UtilityClient.LATE_INIT && !UtilityClient.isUnloaded()) kaptainwutax.seedcrackerX.SeedRuntime.tick();
+        if (!UtilityClient.LATE_INIT || UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return;
+        try { kaptainwutax.seedcrackerX.SeedRuntime.tick(); }
+        catch (Throwable failure) { debug("seed tick", failure); }
     }
     public static void onSeedDisconnect() {
-        if (UtilityClient.LATE_INIT && !UtilityClient.isUnloaded()) kaptainwutax.seedcrackerX.SeedRuntime.disconnect();
+        if (!UtilityClient.LATE_INIT || UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return;
+        try { kaptainwutax.seedcrackerX.SeedRuntime.disconnect(); }
+        catch (Throwable failure) { debug("seed disconnect", failure); }
     }
     public static boolean delayMovement(Object packet) {
-        return com.baggute.cheatclient.module.combat.BacktrackBuffer.intercept(packet);
+        if (UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return false;
+        try {
+            return com.baggute.cheatclient.module.combat.BacktrackBuffer.intercept(packet);
+        } catch (Throwable failure) {
+            debug("movement delay", failure);
+            return false;
+        }
     }
-    public static void flushMovement() { com.baggute.cheatclient.module.combat.BacktrackBuffer.flush(); }
+    public static void flushMovement() {
+        if (UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return;
+        try {
+            com.baggute.cheatclient.module.combat.BacktrackBuffer.flush();
+        } catch (Throwable failure) {
+            debug("movement flush", failure);
+        }
+    }
 }

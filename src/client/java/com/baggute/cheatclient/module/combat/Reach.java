@@ -6,6 +6,7 @@ import com.baggute.cheatclient.module.Module;
 import com.baggute.cheatclient.settings.BoolSetting;
 import com.baggute.cheatclient.settings.DoubleSetting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
 
 /** Extends the local crosshair entity ray without rotating or auto-attacking. */
@@ -21,7 +22,13 @@ public final class Reach extends Module {
     public static double effectiveRange(double vanilla, Player player) {
         // Remember the un-hooked return so Stealth.reachLimit can compare an active
         // extension against the real baseline instead of stacking or shrinking it.
-        if (player != null) { lastVanillaPlayer = player; lastVanillaRange = vanilla; }
+        // Only the local player on the client thread is read back by reachLimit;
+        // integrated-server queries for another Player must not overwrite the cache.
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.isSameThread() && player != null && player == mc.player) {
+            lastVanillaPlayer = player;
+            lastVanillaRange = vanilla;
+        }
         double active = activeExtension(player);
         return active > 0 ? Math.max(vanilla, active) : vanilla;
     }
@@ -29,7 +36,11 @@ public final class Reach extends Module {
     public static double rawEntityRange(Player player) {
         if (player == null) return 3.0;
         if (player == lastVanillaPlayer) return lastVanillaRange;
-        return player.entityInteractionRange();
+        // Read the attribute directly: entityInteractionRange() is hooked and would
+        // return this module's extension, which the caller then buffers a second time.
+        if (player.getAttributes() == null) return 3.0; // allocated regression fixture
+        double vanilla = player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE);
+        return vanilla > 0.0 ? vanilla : 3.0;
     }
     /** Configured crosshair range while the module is actively extending the player, else 0. */
     public static double activeExtension(Player player) {

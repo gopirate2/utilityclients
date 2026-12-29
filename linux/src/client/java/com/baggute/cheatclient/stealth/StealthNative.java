@@ -118,6 +118,9 @@ public final class StealthNative {
                     lastError = "missing: " + dll;
                     LogManager.log("WARN", "stealth native library not present", null);
                 }
+                // A failed extraction is transient (missing resource, locked file);
+                // leave the latch clear so a later attempt can retry.
+                attempted = false;
                 return false;
             }
         }
@@ -134,6 +137,7 @@ public final class StealthNative {
             if (result != 0) {
                 lastError = "install failed: " + loaded.uc_last_error();
                 LogManager.log("WARN", lastError, null);
+                attempted = false;
                 return false;
             }
             lib = loaded;
@@ -143,6 +147,7 @@ public final class StealthNative {
         } catch (Throwable failure) {
             lastError = "load failed: " + failure.getClass().getSimpleName();
             LogManager.log("WARN", lastError, failure);
+            attempted = false;
             return false;
         }
     }
