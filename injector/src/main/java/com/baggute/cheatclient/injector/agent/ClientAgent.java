@@ -375,6 +375,8 @@ public final class ClientAgent {
      * no top-level copy anywhere, appended to bootstrap only, where every loader
      * including Knot can reach it.
      */
+    private static final java.util.Set<String> INSTALLED_PAYLOADS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private static boolean installPayload(Instrumentation inst) {
         InputStream in = ClientAgent.class.getResourceAsStream(PAYLOAD_RESOURCE);
         if (in == null) {
@@ -382,23 +384,52 @@ public final class ClientAgent {
             return false;
         }
 
-        File temp = null;
         try (InputStream source = in) {
-            temp = File.createTempFile("utilityclient-hooks-", ".jar");
-            try (FileOutputStream out = new FileOutputStream(temp)) {
-                source.transferTo(out);
+            byte[] payload = source.readAllBytes();
+            String digest = java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(payload));
+            if (INSTALLED_PAYLOADS.contains(digest)) {
+                Relay.log("agent", "hook payload already on the bootstrap loader");
+                return true;
+            }
+            // Content-addressed cache: repeated attachments reuse one file instead of
+            // leaking a new utilityclient-hooks-*.jar (and open handle) per attach.
+            java.nio.file.Path dir = java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "utilityclient-hooks");
+            java.nio.file.Files.createDirectories(dir);
+            java.nio.file.Path cached = dir.resolve(digest + ".jar");
+            if (!java.nio.file.Files.isRegularFile(cached) || !matchesDigest(cached, digest)) {
+                java.nio.file.Path staging = java.nio.file.Files.createTempFile(dir, ".hooks-", ".tmp");
+                try {
+                    java.nio.file.Files.write(staging, payload);
+                    // Replace a pre-existing file whose content no longer matches the
+                    // digest in its name (corrupted or substituted cache hit).
+                    try { java.nio.file.Files.move(staging, cached, java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
+                    catch (java.nio.file.FileAlreadyExistsException ignored) { }
+                } finally { java.nio.file.Files.deleteIfExists(staging); }
+            }
+            if (!matchesDigest(cached, digest)) {
+                Relay.log("agent", "hook payload cache failed verification: " + cached);
+                return false;
             }
             // Not closed on purpose: classes may be read from it lazily, for as long
             // as the game runs. The temp file is cleaned up by the OS.
-            JarFile jar = new JarFile(temp);
+            JarFile jar = new JarFile(cached.toFile());
             inst.appendToBootstrapClassLoaderSearch(jar);
-            Relay.log("agent", "hook payload on the bootstrap loader: " + temp.getAbsolutePath());
+            INSTALLED_PAYLOADS.add(digest);
+            Relay.log("agent", "hook payload on the bootstrap loader: " + cached);
             return true;
         } catch (Throwable failure) {
             Relay.log("agent", "could not install the hook payload: " + failure);
-            if (temp != null) temp.delete();
             return false;
         }
+    }
+
+    private static boolean matchesDigest(java.nio.file.Path file, String digest) {
+        try {
+            byte[] content = java.nio.file.Files.readAllBytes(file);
+            return digest.equals(java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(content)));
+        } catch (Exception unreadable) { return false; }
     }
 
     private static String unwrap(Throwable failure) {

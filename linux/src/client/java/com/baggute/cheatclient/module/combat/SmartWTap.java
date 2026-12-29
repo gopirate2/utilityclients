@@ -50,7 +50,8 @@ public class SmartWTap extends Module {
                 restoreTicks = -1;
                 // STOP_SPRINTING cleared the flag above, so restore when it is off.
                 if (priorSprint && !mc.player.isSprinting() && mc.gui.screen() == null
-                        && mc.options.keyUp.isDown() && !mc.player.isShiftKeyDown() && !mc.player.isUsingItem()) sendSprint(mc, true);
+                        && mc.options != null && mc.options.keyUp.isDown() && !mc.player.isShiftKeyDown() && !mc.player.isUsingItem()) sendSprint(mc, true);
+                else if (priorSprint && mc.gui.screen() != null) restoreTicks = 1;
             }
             return;
         }

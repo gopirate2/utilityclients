@@ -19,6 +19,10 @@ public final class MinecraftMixin {
     private void utilityclient$blockMining(boolean held, CallbackInfo ci) {
         if (com.baggute.cheatclient.GameplayHooks.blockClick(this)) ci.cancel();
     }
+    @Inject(method = "startUseItem", at = @At("HEAD"), cancellable = true)
+    private void utilityclient$blockUse(CallbackInfo ci) {
+        if (com.baggute.cheatclient.GameplayHooks.blockUse(this)) ci.cancel();
+    }
     @Inject(method = "tick", at = @At("HEAD"))
     private void utilityclient$tick(CallbackInfo ci) {
         com.baggute.cheatclient.GameplayHooks.beforeTick(this);

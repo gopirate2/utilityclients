@@ -2,7 +2,6 @@
 package com.baggute.cheatclient;
 
 import com.baggute.cheatclient.event.EventBus;
-import com.baggute.cheatclient.event.events.KeyEvent;
 import com.baggute.cheatclient.event.events.WorldLoadEvent;
 import com.baggute.cheatclient.event.events.WorldUnloadEvent;
 import com.baggute.cheatclient.gui.ClickGuiScreen;
@@ -73,6 +72,23 @@ public class UtilityClient implements ClientModInitializer {
         if (unloaded) return;
         unloaded = true;
         try {
+            // Apex entries first: their cleanup releases any real module they
+            // auto-enabled, so the save below does not persist those delegates as
+            // user-enabled modules on the next launch.
+            if (moduleManager != null) {
+                for (com.baggute.cheatclient.module.Module m : moduleManager.getModules()) {
+                    if (m.getCategory() != com.baggute.cheatclient.module.Category.APEX) continue;
+                    try {
+                        m.setEnabled(false);
+                    } catch (Throwable ignored) {
+                        // One stubborn module must not stop the unload.
+                    }
+                }
+            }
+            // Persist the enabled state the user was actually running with before the
+            // teardown loop disables every remaining module; saving afterwards would
+            // store an all-disabled config and lose the module selection on next launch.
+            if (configManager != null) configManager.save();
             if (moduleManager != null) {
                 // Fully qualified: an unqualified Module resolves to java.lang.Module
                 // in this file, which is not what the module list holds.
@@ -88,7 +104,6 @@ public class UtilityClient implements ClientModInitializer {
             ContainerMouseHooks.clear();
             if (moduleManager != null) moduleManager.closeCustomModules();
             com.baggute.cheatclient.render.HudOverlay.shutdown();
-            if (configManager != null) configManager.save();
             LOGGER.info("[UtilityClient] unloaded");
         }
     }
@@ -103,7 +118,12 @@ public class UtilityClient implements ClientModInitializer {
 
     /** Persists module state and settings. Called when the click GUI closes. */
     public static void saveConfig() {
-        if (configManager != null) configManager.save();
+        if (configManager == null) return;
+        try {
+            configManager.save();
+        } catch (RuntimeException failure) {
+            LOGGER.warn("[UtilityClient] configuration save failed", failure);
+        }
     }
 
     public static ConfigManager configManager() {
@@ -167,8 +187,6 @@ public class UtilityClient implements ClientModInitializer {
                     System.getProperty(com.baggute.cheatclient.injector.InjectorBridge.MODE_PROPERTY));
         }
 
-        eventBus.subscribe(KeyEvent.class, this::onKey);
-
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) ->
                 eventBus.post(new WorldLoadEvent()));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
@@ -190,7 +208,9 @@ public class UtilityClient implements ClientModInitializer {
         // Registering a Fabric event here cannot install its startup mixin into
         // an already-running game, and would double-tick a game that has it.
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-            if (configManager != null) configManager.save();
+            // unload() already saved the user's running state; do not overwrite it
+            // with the all-disabled snapshot left behind by its teardown loop.
+            if (!isUnloaded() && configManager != null) configManager.save();
             com.baggute.cheatclient.testing.TestBridge.stop();
             // The overlay is its own Win32 window; it outlives the game unless it is
             // destroyed here, leaving a transparent always-on-top square behind.
@@ -232,10 +252,19 @@ public class UtilityClient implements ClientModInitializer {
         service("menu keys", () -> {
             if (LATE_INIT) instance.pollKeysDirectly(client);
             else {
-                if (instance.guiKeyBinding != null)
-                    while (instance.guiKeyBinding.consumeClick()) toggleGui();
-                if (instance.terminalKeyBinding != null)
-                    while (instance.terminalKeyBinding.consumeClick()) openTerminal();
+                // Clicks queue while a screen has focus. Drain them either way, so a
+                // press typed into chat cannot fire the moment the chat closes.
+                boolean blocked = client.gui.screen() != null;
+                if (instance.guiKeyBinding != null) {
+                    boolean clicked = false;
+                    while (instance.guiKeyBinding.consumeClick()) clicked = true;
+                    if (clicked && !blocked) toggleGui();
+                }
+                if (instance.terminalKeyBinding != null) {
+                    boolean clicked = false;
+                    while (instance.terminalKeyBinding.consumeClick()) clicked = true;
+                    if (clicked && !blocked) openTerminal();
+                }
             }
         });
     }
@@ -252,6 +281,11 @@ public class UtilityClient implements ClientModInitializer {
     /**
      * Edge-detects the same defaults without a KeyMapping. Nothing here touches
      * the input registry, so it is safe to run in a game that is already up.
+     *
+     * <p>Any open screen owns the keyboard — chat, the pause menu, the controls
+     * list — so the terminal key is only latched while nothing is up. The latch is
+     * cleared with the screen, otherwise the tick that closes chat would compare
+     * against a stale "held" flag and the next press would be eaten.
      */
     private void pollKeysDirectly(Minecraft mc) {
         if (mc.getWindow() == null || !com.baggute.cheatclient.util.PhysicalInput.focused(mc)) {
@@ -264,6 +298,11 @@ public class UtilityClient implements ClientModInitializer {
                 || mc.gui.screen() instanceof ClickGuiScreen)) toggleGui();
         guiKeyDown = guiDown;
 
+        if (mc.gui.screen() != null) {
+            terminalKeyDown = false;
+            return;
+        }
+
         boolean terminalDown = InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_GRAVE_ACCENT);
         if (terminalDown && !terminalKeyDown) openTerminal();
         terminalKeyDown = terminalDown;
@@ -273,6 +312,9 @@ public class UtilityClient implements ClientModInitializer {
         Minecraft mc = Minecraft.getInstance();
         // Pressing the GUI key again while it is open closes it.
         if (mc.gui.screen() instanceof ClickGuiScreen) {
+            // setScreen(null) calls removed(), not onClose(); save here so edits made
+            // in the GUI (module toggles, keybinds) are not lost when closing by key.
+            UtilityClient.saveConfig();
             mc.gui.setScreen(null);
             return;
         }
@@ -286,16 +328,13 @@ public class UtilityClient implements ClientModInitializer {
 
     private static void openTerminal() {
         Minecraft mc = Minecraft.getInstance();
-        if (!(mc.gui.screen() instanceof com.baggute.cheatclient.gui.TerminalScreen)) {
-            mc.gui.setScreen(new com.baggute.cheatclient.gui.TerminalScreen());
-        }
+        // Both registered keybindings and direct polling pass through this guard.
+        // Chat and menu screens retain their text/key input without being replaced.
+        if (mc == null || mc.player == null || mc.level == null || mc.gui.screen() != null
+                || !mc.isWindowActive() || mc.isPaused()) return;
+        UtilityClient instance = INSTANCE;
+        if (instance != null) instance.terminalKeyDown = true;
+        mc.gui.setScreen(new com.baggute.cheatclient.gui.TerminalScreen());
     }
 
-    private void onKey(KeyEvent event) {
-        // Suppress module toggles while any screen is open — pressing a key to set
-        // a keybind in the GUI would otherwise toggle every module bound to it.
-        Minecraft mc = Minecraft.getInstance();
-        if (event.getAction() != GLFW.GLFW_RELEASE && (mc.gui.screen() != null || mc.isPaused())) return;
-        moduleManager.onKey(event.getKey(), event.getAction());
-    }
 }

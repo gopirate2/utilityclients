@@ -235,7 +235,7 @@ public final class Placement {
         if (mc.player == null || mc.level == null) return false;
         Vec3 eye = mc.player.getEyePosition(1.0f);
         Vec3 look = mc.player.getViewVector(1.0f);
-        double reach = Stealth.blockReachLimit(mc.player) + Stealth.BLOCK_REACH_BUFFER;
+        double reach = Stealth.blockReachLimit(mc.player);
 
         BlockHitResult hit = mc.level.clip(new ClipContext(
                 eye, eye.add(look.scale(reach)), ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, mc.player));
@@ -273,7 +273,7 @@ public final class Placement {
         if (mc.player == null || mc.level == null || pos == null) return null;
         Vec3 eye = mc.player.getEyePosition(1.0f);
         Vec3 look = mc.player.getViewVector(1.0f);
-        double reach = Stealth.blockReachLimit(mc.player) + Stealth.BLOCK_REACH_BUFFER;
+        double reach = Stealth.blockReachLimit(mc.player);
 
         BlockHitResult hit = mc.level.clip(new ClipContext(
                 eye, eye.add(look.scale(reach)), ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, mc.player));

@@ -81,18 +81,41 @@ public final class LungeSwap extends Module {
                 || !isFast(mc.player.getInventory().getItem(fastSlot))) { restore(mc); return; }
         int selected = mc.player.getInventory().getSelectedSlot();
         if (selected != expectedSlot) { clear(); return; }
-        if (selected != fastSlot) {
+        if (selected != fastSlot && selected != spearSlot) {
             // Equipment needs one vanilla tick to acquire the fast item's attributes.
             // A busy arbiter is a deferral; keep retrying without overriding manual swaps.
             if (Stealth.swapSlot(mc, fastSlot)) { expectedSlot = fastSlot; readyTick = ticks; }
             return;
         }
-        if (readyTick < 0) { readyTick = ticks; return; }
+        // Stage 1: fast-hand attributes. Stage 2: swap to the spear on its own
+        // tick. Stage 3: stab with the spear on a later tick, once the server
+        // has acknowledged the held slot. Never swap and stab in one 50 ms slice.
+        if (selected == fastSlot) {
+            if (readyTick < 0) { readyTick = ticks; return; }
+            if (ticks <= readyTick) return;
+            Entity target = mc.hitResult instanceof EntityHitResult hit ? hit.getEntity() : mc.crosshairPickEntity;
+            if (target == mc.player || (target != null && (!target.isAlive() || !Stealth.inEntityReach(mc.player, target)))) target = null;
+            if (requireTarget.get() && target == null) return;
+            if (Stealth.swapSlot(mc, spearSlot)) { expectedSlot = spearSlot; readyTick = ticks; }
+            return;
+        }
+        // selected == spearSlot: one clean tick after the swap, then stab.
         if (ticks <= readyTick) return;
+        if (!Stealth.canInteract(mc) || !Stealth.strengthReady(mc.player)) return;
         Entity target = mc.hitResult instanceof EntityHitResult hit ? hit.getEntity() : mc.crosshairPickEntity;
         if (target == mc.player || (target != null && (!target.isAlive() || !Stealth.inEntityReach(mc.player, target)))) target = null;
         if (requireTarget.get() && target == null) return;
-        if (Stealth.lungeAttack(mc, spearSlot, target, missCycle)) {
+        // requireTarget above handles the null-target policy. With it off a
+        // null crosshair target still sends the piercing stab (the spear's own
+        // sweep resolves victims); only the rolled miss turns it into air.
+        boolean missed = missCycle;
+        if (missed) {
+            Stealth.swing(mc);
+            pending = false;
+            returnTicks = swapBackDelay.get();
+        } else {
+            var weapon = mc.player.getMainHandItem().get(DataComponents.PIERCING_WEAPON);
+            if (weapon == null || !Stealth.attack(mc, weapon, target)) return;
             pending = false;
             returnTicks = swapBackDelay.get();
         }

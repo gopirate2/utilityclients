@@ -44,9 +44,12 @@ public class Panic extends Module {
         int disabled = 0;
         for (Module m : UtilityClient.moduleManager.getModules()) {
             if (m == this || !m.isEnabled()) continue;
-            try { m.setEnabled(false); }
-            catch (Throwable failure) { com.baggute.cheatclient.util.ClientErrors.report(m.getName() + "/panic cleanup", failure); }
-            disabled++;
+            try {
+                m.setEnabled(false);
+                disabled++;
+            } catch (Throwable failure) {
+                com.baggute.cheatclient.util.ClientErrors.report(m.getName() + "/panic cleanup", failure);
+            }
         }
         try { UtilityClient.saveConfig(); }
         catch (Throwable failure) { com.baggute.cheatclient.util.ClientErrors.report("panic save", failure); }
@@ -69,6 +72,8 @@ public class Panic extends Module {
         }
         if (mc != null && mc.gui != null && mc.gui.screen() != null) mc.gui.setScreen(null);
         UtilityClient.LOGGER.info("[Panic] disabled {} modules", disabled);
-        Notifications.push("panic: " + disabled + " off", false);
+        // Rendered through the urgent banner so it shows even though Notifications
+        // itself was just switched off by this pass.
+        Notifications.pushUrgent("panic: " + disabled + " off", 0xFFE05555);
     }
 }

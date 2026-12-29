@@ -139,12 +139,19 @@ bool CreateAndEnableHook(LPVOID target, LPVOID detour, LPVOID* original) {
     return true;
 }
 
-void RemoveOwnedHooks() {
-    for (auto target = g_ownedHooks.rbegin(); target != g_ownedHooks.rend(); ++target) {
-        MH_DisableHook(*target);
-        MH_RemoveHook(*target);
+bool RemoveOwnedHooks() {
+    bool ok = true;
+    std::vector<LPVOID> remaining;
+    for (LPVOID target : g_ownedHooks) {
+        MH_DisableHook(target);
+        MH_STATUS removed = MH_RemoveHook(target);
+        // MH_ERROR_NOT_CREATED means a retry found the hook already gone.
+        if (removed == MH_OK || removed == MH_ERROR_NOT_CREATED) continue;
+        remaining.push_back(target);
+        ok = false;
     }
-    g_ownedHooks.clear();
+    g_ownedHooks.swap(remaining);
+    return ok;
 }
 std::atomic<int> g_texture{0};
 std::atomic<int> g_width{0};
@@ -224,6 +231,7 @@ struct GlResources {
     GlApi api;
     GLuint program = 0, vao = 0, vbo = 0;
     bool ready = false, failed = false;
+    HDC dc = nullptr;
 };
 std::unordered_map<HGLRC, GlResources> g_resources;
 std::mutex g_glMutex;
@@ -462,6 +470,7 @@ void DrawOverlay(HDC deviceContext) {
     const int height = g_height.load(std::memory_order_relaxed);
     if (texture <= 0 || width <= 0 || height <= 0) return;
     g_current = &g_resources[context];
+    if (!g_current->dc) g_current->dc = wglGetCurrentDC();
     if (!ResolveGl()) return;
     // Save before geometry creation, which changes both VAO and buffer bindings.
     GlState saved;
@@ -687,20 +696,44 @@ bool Install() {
     return true;
 }
 
-void Uninstall() {
+bool Uninstall() {
     std::lock_guard<std::mutex> installLock(g_installMutex);
-    if (!g_installed.exchange(false)) return;
+    if (!g_installed.load()) return true;
     g_enabled.store(false);
-    RemoveOwnedHooks();
-    if (g_minHookOwned) MH_Uninitialize();
+    if (!RemoveOwnedHooks()) {
+        // Keep g_installed set and the GL/overlay state alive so the caller can
+        // retry; the detours are still live and still draw from those resources.
+        SetError("could not remove every detour");
+        return false;
+    }
+    bool ok = true;
+    if (g_minHookOwned && MH_Uninitialize() != MH_OK) ok = false;
     g_minHookOwned = false;
+    g_installed.store(false);
+    g_originalSwap = nullptr;
+    g_originalGlfwSwap = nullptr;
+    g_originalDeleteContext = nullptr;
     std::lock_guard<std::mutex> lock(g_glMutex);
-    auto found = g_resources.find(wglGetCurrentContext());
-    if (found != g_resources.end()) { g_current = &found->second; ReleaseGlObjects(); }
+    HGLRC previous = wglGetCurrentContext();
+    HDC previousDc = wglGetCurrentDC();
+    for (auto& entry : g_resources) {
+        if (entry.first == previous) {
+            g_current = &entry.second;
+            ReleaseGlObjects();
+        } else if (entry.second.dc && wglMakeCurrent(entry.second.dc, entry.first)) {
+            // Best effort: make each other overlay context current just long enough
+            // to delete its program/VAO/VBO instead of abandoning them on uninstall.
+            g_current = &entry.second;
+            ReleaseGlObjects();
+        }
+    }
+    if (previous) wglMakeCurrent(previousDc, previous);
+    else wglMakeCurrent(nullptr, nullptr);
     g_resources.clear();
     g_current = nullptr;
     g_textureContext = nullptr;
     g_texture.store(0);
+    return ok;
 }
 
 void SetOverlay(int texture, int width, int height) {
@@ -720,8 +753,12 @@ bool Installed() {
 }
 
 const char* LastError() {
+    // Return a per-thread copy: handing out the shared buffer after unlocking let
+    // another thread's SetError overwrite the string while JNA marshalled it.
+    thread_local char copy[256];
     std::lock_guard<std::mutex> lock(g_errorMutex);
-    return g_error;
+    std::snprintf(copy, sizeof(copy), "%s", g_error);
+    return copy;
 }
 
 }  // namespace SwapHook

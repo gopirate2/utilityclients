@@ -16,13 +16,29 @@ public final class Reach extends Module {
         super("Reach", "Extends crosshair entity targeting to the selected range.", Category.COMBAT);
         addSetting(range); addSetting(onlyWhileClicking);
     }
+    private static Player lastVanillaPlayer;
+    private static double lastVanillaRange;
     public static double effectiveRange(double vanilla, Player player) {
+        // Remember the un-hooked return so Stealth.reachLimit can compare an active
+        // extension against the real baseline instead of stacking or shrinking it.
+        if (player != null) { lastVanillaPlayer = player; lastVanillaRange = vanilla; }
+        double active = activeExtension(player);
+        return active > 0 ? Math.max(vanilla, active) : vanilla;
+    }
+    /** Un-hooked entityInteractionRange() for the player just queried; best effort otherwise. */
+    public static double rawEntityRange(Player player) {
+        if (player == null) return 3.0;
+        if (player == lastVanillaPlayer) return lastVanillaRange;
+        return player.entityInteractionRange();
+    }
+    /** Configured crosshair range while the module is actively extending the player, else 0. */
+    public static double activeExtension(Player player) {
         Minecraft mc = Minecraft.getInstance();
         if (UtilityClient.isUnloaded() || UtilityClient.moduleManager == null || mc == null
-                || player != mc.player || mc.options == null || mc.gui.screen() != null || mc.isPaused()) return vanilla;
+                || player != mc.player || mc.options == null || mc.gui.screen() != null || mc.isPaused()) return 0.0;
         Module module = UtilityClient.moduleManager.getByName("Reach");
         if (!(module instanceof Reach reach) || !reach.isEnabled()
-                || (reach.onlyWhileClicking.get() && !mc.options.keyAttack.isDown())) return vanilla;
-        return Math.max(vanilla, reach.range.get());
+                || (reach.onlyWhileClicking.get() && !mc.options.keyAttack.isDown())) return 0.0;
+        return reach.range.get();
     }
 }

@@ -36,7 +36,10 @@ public final class EspExtractor {
         double rangeSq = esp.getRange() * esp.getRange();
         Set<String> filter = esp.getEntityFilter();
 
-        Vec3 crosshair = getCrosshairWorldPoint(mc, partialTick);
+        boolean tracers = esp.isTracers();
+        // Crosshair pick is resolved lazily on the first drawn tracer: with tracers on
+        // but no matching entity, no 128-block raycast is paid for.
+        Vec3 crosshair = null;
         int tracerColor = esp.getTracerColor();
 
         for (Entity entity : mc.level.entitiesForRendering()) {
@@ -57,11 +60,13 @@ public final class EspExtractor {
                 boxColor = entity instanceof Player ? esp.getPlayerColor() : esp.getMobColor();
             }
 
-            drawBoxEdges(entity.getBoundingBox().inflate(0.05), boxColor);
+            Vec3 position = entity.getPosition(partialTick);
+            Vec3 offset = position.subtract(entity.position());
+            drawBoxEdges(entity.getBoundingBox().inflate(0.05).move(offset), boxColor);
 
-            if (esp.isTracers()) {
-                Vec3 from = entity.getPosition(partialTick)
-                        .add(0, entity.getBbHeight() * 0.5, 0);
+            if (tracers) {
+                if (crosshair == null) crosshair = getCrosshairWorldPoint(mc, partialTick);
+                Vec3 from = position.add(0, entity.getBbHeight() * 0.5, 0);
                 Vec3 to   = crosshair;
                 Gizmos.line(from, to, tracerColor, 1.5F).setAlwaysOnTop();
             }

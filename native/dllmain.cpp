@@ -35,8 +35,8 @@ __declspec(dllexport) int uc_install(void) {
     return SwapHook::Install() ? 0 : 1;
 }
 
-__declspec(dllexport) void uc_uninstall(void) {
-    SwapHook::Uninstall();
+__declspec(dllexport) int uc_uninstall(void) {
+    return SwapHook::Uninstall() ? 0 : 1;
 }
 
 __declspec(dllexport) void uc_set_overlay(int texture, int width, int height) {

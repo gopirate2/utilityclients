@@ -26,6 +26,7 @@ final class UiRenderer {
     static int GRAPHITE = 0xFF121212;
     /** Panel body: sidebar, module list, settings column. */
     static int PANEL = 0xFF1E1E1E;
+    static int SIDEBAR = 0xFF121212;
     /** Slightly recessed panel used for input fields and empty states. */
     static int RECESS = 0xFF171717;
     /** Header and footer strips: one step above the panels. */
@@ -67,14 +68,14 @@ final class UiRenderer {
     static void refreshTheme() {
         ThemePalette.Palette p = ThemePalette.current();
         activeTheme = p;
-        GRAPHITE = p.background(); PANEL = p.panel(); ACCENT = p.accent(); TEXT = p.text();
-        RECESS = INPUT = ThemePalette.blend(GRAPHITE, PANEL, .35f);
-        STRIP = ThemePalette.blend(GRAPHITE, PANEL, .7f);
+        GRAPHITE = p.background(); PANEL = p.panel(); SIDEBAR=p.details().sidebar(); ACCENT = p.accent(); TEXT = p.text();
+        RECESS = INPUT = p.details().input();
+        STRIP = p.details().header();
         BORDER = p.border(); BORDER_SOFT = ThemePalette.blend(PANEL, TEXT, .10f);
         ACCENT_TEXT = ThemePalette.blend(ACCENT, TEXT, .25f);
-        ACCENT_WASH = 0x1F000000 | (ACCENT & 0xFFFFFF); ACCENT_EDGE = 0x55000000 | (ACCENT & 0xFFFFFF);
+        ACCENT_WASH = ((int)Math.round(p.hover()*255)<<24) | (p.details().selection() & 0xFFFFFF); ACCENT_EDGE = 0x55000000 | (ACCENT & 0xFFFFFF);
         TEXT_DIM = p.dim(); TEXT_MUTED = ThemePalette.blend(PANEL, TEXT, .46f); TEXT_GHOST = ThemePalette.blend(PANEL, TEXT, .33f);
-        HOVER = ThemePalette.blend(PANEL, ACCENT, (float)p.hover()); TRACK = ThemePalette.blend(PANEL, TEXT, .12f); SWATCH = BORDER;
+        HOVER = ThemePalette.blend(PANEL, p.details().selection(), (float)p.hover()); TRACK = p.details().track(); SWATCH = BORDER;
         Ui.applyTheme(p);
     }
 
@@ -82,21 +83,38 @@ final class UiRenderer {
 
     static void fill(GuiGraphicsExtractor g, int x, int y, int w, int h, int argb) {
         if (w <= 0 || h <= 0 || (argb >>> 24) == 0) return;
-        ThemePalette.Palette theme = activeTheme;
-        boolean surface = w > 20 && h > 12 && (argb == GRAPHITE || argb == PANEL || argb == STRIP || argb == RECESS || argb == INPUT);
-        if (surface && theme.style().equals("Outlined")) argb = GRAPHITE;
-        if (surface) argb = ((int)Math.round(255*theme.opacity()*(theme.style().equals("Glass")?.75:1))<<24) | (argb & 0xFFFFFF);
-        if (surface && (theme.style().equals("Rounded") || theme.style().equals("Glass")))
-            Ui.roundedFill(g, x, y, w, h, theme.radius(), argb);
-        else g.fill(x, y, x + w, y + h, argb);
+        // Literal fills do not infer geometry from a color shared by another widget.
+        g.fill(x, y, x + w, y + h, argb);
+    }
+
+    static void window(GuiGraphicsExtractor g,int x,int y,int w,int h,int body) {
+        int radius=activeTheme.style().equals("Flat")||activeTheme.style().equals("Outlined")?0:activeTheme.radius();
+        frame(g,x,y,w,h,body,radius,activeTheme.borderWidth());
+    }
+
+    static void control(GuiGraphicsExtractor g,int x,int y,int w,int h,int body) {
+        frame(g,x,y,w,h,body,activeTheme.details().controlRadius(),activeTheme.details().controlBorderWidth());
+    }
+    static void surface(GuiGraphicsExtractor g,int x,int y,int w,int h,int body) {
+        int alpha=(int)Math.round(((body>>>24)&255)*activeTheme.opacity());
+        fill(g,x,y,w,h,(alpha<<24)|(body&0xFFFFFF));
+    }
+
+    private static void frame(GuiGraphicsExtractor g,int x,int y,int w,int h,int body,int radius,int thickness) {
+        if(w<=0||h<=0)return;
+        int border=Math.max(0,Math.min(thickness,Math.min(w,h)/2));
+        int alpha=(int)Math.round(((body>>>24)&255)*activeTheme.opacity());
+        Ui.roundedFill(g,x,y,w,h,radius,(alpha<<24)|(body&0xFFFFFF));
+        Ui.roundedOutline(g,x,y,w,h,radius,border,BORDER);
     }
 
     /** One pixel outline, drawn inside the given box. */
     static void outline(GuiGraphicsExtractor g, int x, int y, int w, int h, int argb) {
         if (w <= 0 || h <= 0) return;
-        if (w > 40 && h > 14 && activeTheme.style().equals("Outlined") && argb == BORDER) argb = ACCENT;
-        if (w > 40 && h > 14 && (activeTheme.style().equals("Rounded") || activeTheme.style().equals("Glass"))) {
-            int r = Math.min(activeTheme.radius(), Math.min(w, h) / 2);
+        if (argb==BORDER&&h<=32&&activeTheme.details().controlBorderWidth()==0)return;
+        int desired=h<=32?activeTheme.details().controlRadius():activeTheme.style().equals("Rounded")||activeTheme.style().equals("Glass")?activeTheme.radius():0;
+        if (w > 20 && h > 10 && desired>0) {
+            int r = Math.min(desired, Math.min(w, h) / 2);
             fill(g, x + r, y, w - 2*r, 1, argb); fill(g, x + r, y + h - 1, w - 2*r, 1, argb);
             fill(g, x, y + r, 1, h - 2*r, argb); fill(g, x + w - 1, y + r, 1, h - 2*r, argb);
             for (int row = 0; row < r; row++) {
@@ -115,9 +133,7 @@ final class UiRenderer {
 
     /** Border + body in one call: the standard panel. */
     static void panel(GuiGraphicsExtractor g, int x, int y, int w, int h, int body) {
-        int border=Math.min(activeTheme.borderWidth(),Math.min(w,h)/2);
-        fill(g, x + border, y + border, w - 2*border, h - 2*border, body);
-        for(int layer=0;layer<border;layer++)outline(g,x+layer,y+layer,w-2*layer,h-2*layer,BORDER);
+        if(h<=40)control(g,x,y,w,h,body);else window(g,x,y,w,h,body);
     }
 
     static void hLine(GuiGraphicsExtractor g, int x, int y, int w, int argb) {
@@ -132,17 +148,17 @@ final class UiRenderer {
 
     static void textLeft(GuiGraphicsExtractor g, Font font, String text, int x, int y, int argb) {
         if (text == null || text.isEmpty()) return;
-        g.text(font, text, x, y, argb, false);
+        g.text(font, text, x, y, argb, activeTheme.details().textShadow());
     }
 
     static void textRight(GuiGraphicsExtractor g, Font font, String text, int rightX, int y, int argb) {
         if (text == null || text.isEmpty()) return;
-        g.text(font, text, rightX - font.width(text), y, argb, false);
+        g.text(font, text, rightX - font.width(text), y, argb, activeTheme.details().textShadow());
     }
 
     static void textCentre(GuiGraphicsExtractor g, Font font, String text, int centreX, int y, int argb) {
         if (text == null || text.isEmpty()) return;
-        g.text(font, text, centreX - font.width(text) / 2, y, argb, false);
+        g.text(font, text, centreX - font.width(text) / 2, y, argb, activeTheme.details().textShadow());
     }
 
     /**
@@ -248,8 +264,7 @@ final class UiRenderer {
 
     static void chip(GuiGraphicsExtractor g, Font font, String text, int x, int y, int w, int h,
                      boolean active, boolean hover) {
-        fill(g, x, y, w, h, active ? ACCENT : (hover ? SWATCH : BORDER));
-        fill(g, x + 1, y + 1, w - 2, h - 2, active ? ACCENT : (hover ? HOVER : PANEL));
+        control(g,x,y,w,h,active?ACCENT:(hover?HOVER:PANEL));
         int fg = active ? GRAPHITE : (hover ? TEXT : TEXT_DIM);
         g.text(font, text, x + (w - font.width(text)) / 2, y + (h - 8) / 2 + 1, fg, false);
     }

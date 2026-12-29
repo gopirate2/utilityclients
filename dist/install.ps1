@@ -29,6 +29,49 @@ function Test-Injector([string]$Path) {
             $manifest -match 'Agent-Class: com.baggute.cheatclient.injector.agent.ClientAgent'
     } finally { $zip.Dispose() }
 }
+function Get-BundleChecksumEntries([string]$Text) {
+    $entries = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    foreach ($line in ($Text -split "\r\n|\n|\r")) {
+        if (-not $line.Trim()) { continue }
+        if ($line.Length -lt 66 -or $line.Substring(0, 64) -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid SHA256SUMS line.' }
+        $name = $line.Substring(64).Trim().TrimStart('*')
+        $parts = @($name.Split('/'))
+        if (-not $name -or $name.Contains('\') -or $name.Contains(':') -or $name.StartsWith('/') -or
+            ($parts -contains '') -or ($parts -contains '.') -or ($parts -contains '..')) {
+            throw 'Invalid SHA256SUMS member path.'
+        }
+        if ($name -eq 'SHA256SUMS' -or $entries.ContainsKey($name)) { throw "Invalid or duplicate SHA256SUMS member: $name" }
+        $entries.Add($name, $line.Substring(0, 64).ToLowerInvariant())
+    }
+    return ,$entries
+}
+function Test-BundleChecksums($Archive) {
+    $manifest = $Archive.GetEntry('SHA256SUMS')
+    if (-not $manifest) { return }
+    $reader = [IO.StreamReader]::new($manifest.Open())
+    try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    $expected = Get-BundleChecksumEntries $text
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $files = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $total = [long]0
+    foreach ($item in $Archive.Entries) {
+        if (-not $seen.Add($item.FullName)) { throw "Duplicate bundle member: $($item.FullName)" }
+        if ($item.FullName -eq 'SHA256SUMS') { continue }
+        if ($item.FullName.EndsWith('/') -or $item.FullName.EndsWith('\')) { continue }
+        $files.Add($item.FullName, $item)
+        $total += $item.Length
+    }
+    if ($Archive.Entries.Count -gt 25000 -or $total -gt 536870912) { throw 'Bundle expansion limit exceeded.' }
+    if ($files.Count -ne $expected.Count) { throw 'Bundle checksum members do not match archive.' }
+    foreach ($name in $expected.Keys) {
+        if (-not $files.ContainsKey($name)) { throw "Bundle checksum member missing: $name" }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $stream = $files[$name].Open()
+        try { $actual = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+        finally { $stream.Dispose(); $sha.Dispose() }
+        if ($actual -ne $expected[$name]) { throw "Bundle checksum mismatch: $name" }
+    }
+}
 try {
     Write-Host '[1/6] Checking installation source'
     if (-not $From -and -not $Url) {
@@ -45,7 +88,20 @@ try {
     Write-Host '[2/6] Reading installation package'
     $archive = Join-Path $work 'download.zip'
     if ($From) { Copy-Item -LiteralPath $From -Destination $archive }
-    elseif ($Url) { Invoke-WebRequest -Uri $Url -OutFile $archive -UseBasicParsing }
+    elseif ($Url) {
+        if ($Url -match '^(?i)http://') { throw 'Plaintext http:// sources are not allowed; use an HTTPS URL or a local file.' }
+        if ($Url -match '^(?i)https://') {
+            $response = Invoke-WebRequest -Uri $Url -OutFile $archive -UseBasicParsing -PassThru
+            $finalUri = $null
+            if ($response -and $response.BaseResponse) {
+                if ($response.BaseResponse.ResponseUri) { $finalUri = $response.BaseResponse.ResponseUri.AbsoluteUri }
+                elseif ($response.BaseResponse.RequestMessage -and $response.BaseResponse.RequestMessage.RequestUri) { $finalUri = $response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri }
+            }
+            if ($finalUri -and $finalUri -notmatch '^(?i)https://') { throw 'Download redirected to a non-HTTPS URL.' }
+        }
+        elseif (Test-Path -LiteralPath $Url -PathType Leaf) { Copy-Item -LiteralPath $Url -Destination $archive }
+        else { throw 'Pass -From <file>, -Url <HTTPS URL or local file>, or set UC_URL.' }
+    }
     else { throw 'Pass -From <file>, -Url <URL>, or set UC_URL.' }
     $client = Join-Path $work 'cheatclient.jar'
     $injector = Join-Path $work 'injector.jar'
@@ -54,6 +110,7 @@ try {
         if ($zip.GetEntry('fabric.mod.json')) {
             Copy-Item -LiteralPath $archive -Destination $client
         } else {
+            Test-BundleChecksums $zip
             foreach ($name in @('cheatclient.jar', 'injector.jar')) {
                 $matches = @($zip.Entries | Where-Object { $_.Name -eq $name })
                 if ($matches.Count -ne 1) { throw "Bundle requires exactly one $name" }

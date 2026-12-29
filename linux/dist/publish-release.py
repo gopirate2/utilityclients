@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,10 +37,36 @@ def assets(directory):
     return result, metadata, 'client-' + identity.hexdigest()[:20]
 
 
-def api(method, url, payload=None, content_type='application/json'):
+def credential():
+    """One token for the whole run; gh stores it in the OS keyring after
+    `gh auth login`, so a build shell does not need a second copy in the
+    environment. Cached because every asset upload asks for it again."""
     token = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
-    if not token:
-        raise ValueError('Authenticate once using GH_TOKEN or GITHUB_TOKEN; no token is stored in the installer')
+    if token:
+        return token.strip()
+    cached = getattr(credential, 'value', None)
+    if cached:
+        return cached
+    command = ['gh', 'auth', 'token', '--hostname', 'github.com']
+    try:
+        result = subprocess.run(command, capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    if result is not None and result.returncode == 0:
+        token = result.stdout.strip()
+        if token:
+            credential.value = token
+            return token
+    hint = ''
+    if result is not None and result.stdout.strip():
+        hint = ' gh said: ' + result.stdout.strip()[:200]
+    raise ValueError('No GitHub credential. Run `gh auth login` once, or set GH_TOKEN.'
+                     + hint)
+
+
+def api(method, url, payload=None, content_type='application/json'):
+    token = credential()
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != 'https' or parsed.hostname not in ('api.github.com', 'uploads.github.com'):
         raise ValueError('Unexpected GitHub API endpoint')

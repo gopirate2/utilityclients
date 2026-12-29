@@ -24,23 +24,23 @@ public final class CustomModulesScreen extends Screen {
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mouseX,int mouseY,float delta) {
         UiRenderer.refreshTheme();g.fill(0,0,width,height,0xF0000000|(ThemePalette.current().background()&0xFFFFFF));
         int x=left(),y=top(),w=Math.min(650,width-x-12);
-        g.text(font,"CUSTOM MODULES",x,y,Ui.TEXT,true);y+=20;
-        g.text(font,"1. Install the example, or import a JAR made with the UtilityClient SDK.",x,y,Ui.MUTED,true);y+=14;
-        g.text(font,"2. Close this panel, search for its module name, then enable or bind it.",x,y,Ui.MUTED,true);y+=20;
+        g.text(font,"CUSTOM MODULES",x,y,Ui.TEXT, Ui.textShadow());y+=20;
+        g.text(font,"1. Install the example, or import a JAR made with the UtilityClient SDK.",x,y,Ui.MUTED, Ui.textShadow());y+=14;
+        g.text(font,"2. Close this panel, search for its module name, then enable or bind it.",x,y,Ui.MUTED, Ui.textShadow());y+=20;
         String folder=CustomModules.directory().toString();
-        g.text(font,font.plainSubstrByWidth(folder,w),x,y,Ui.TEXT,true);y+=20;
+        g.text(font,font.plainSubstrByWidth(folder,w),x,y,Ui.TEXT, Ui.textShadow());y+=20;
         String[] labels={"OPEN FOLDER","COPY PATH","OPEN SDK","INSTALL EXAMPLE","RELOAD"};
         int buttonWidth=Math.max(1,w/5);
-        for(int i=0;i<labels.length;i++) { g.fill(x+i*buttonWidth,y,x+(i+1)*buttonWidth-4,y+22,Ui.SOFT);g.text(font,font.plainSubstrByWidth(labels[i],buttonWidth-8),x+i*buttonWidth+4,y+7,Ui.TEXT,true); }
-        y+=32;g.text(font,"Paste the full path to your module JAR (Ctrl+V), then press Enter:",x,y,Ui.MUTED,true);y+=14;
-        g.fill(x,y,x+w,y+22,Ui.SOFT);g.text(font,font.plainSubstrByWidth(path.isEmpty()?"C:\\path\\MyModules.jar":path,w-12),x+6,y+7,Ui.TEXT,true);y+=30;
-        for(var line:font.split(Component.literal(message),w)) { g.text(font,line,x,y,Ui.accentFaded(1),true);y+=11; }
-        y+=14;g.text(font,"LOAD REPORT (scroll for more)",x,y,Ui.MUTED,true);y+=16;
+        for(int i=0;i<labels.length;i++) { g.fill(x+i*buttonWidth,y,x+(i+1)*buttonWidth-4,y+22,Ui.SOFT);g.text(font,font.plainSubstrByWidth(labels[i],buttonWidth-8),x+i*buttonWidth+4,y+7,Ui.TEXT, Ui.textShadow()); }
+        y+=32;g.text(font,"Paste the full path to your module JAR (Ctrl+V), then press Enter:",x,y,Ui.MUTED, Ui.textShadow());y+=14;
+        g.fill(x,y,x+w,y+22,Ui.SOFT);g.text(font,font.plainSubstrByWidth(path.isEmpty()?"C:\\path\\MyModules.jar":path,w-12),x+6,y+7,Ui.TEXT, Ui.textShadow());y+=30;
+        for(var line:font.split(Component.literal(message),w)) { g.text(font,line,x,y,Ui.accentFaded(1), Ui.textShadow());y+=11; }
+        y+=14;g.text(font,"LOAD REPORT (scroll for more)",x,y,Ui.MUTED, Ui.textShadow());y+=16;
         var report=UtilityClient.moduleManager.customDiagnostics();
-        if(report.isEmpty()) g.text(font,"No custom JARs installed. The SDK is in the folder shown above.",x,y,Ui.MUTED,true);
+        if(report.isEmpty()) g.text(font,"No custom JARs installed. The SDK is in the folder shown above.",x,y,Ui.MUTED, Ui.textShadow());
         int rows=Math.max(1,(height-y-24)/12);scroll=Math.min(scroll,Math.max(0,report.size()-rows));
-        for(int i=scroll;i<report.size()&&i<scroll+rows;i++) { g.text(font,font.plainSubstrByWidth(report.get(i),w),x,y,Ui.TEXT,true);y+=12; }
-        g.text(font,"New JARs load immediately. Replacing/removing loaded JARs requires a restart. Esc: back",x,height-16,Ui.MUTED,true);
+        for(int i=scroll;i<report.size()&&i<scroll+rows;i++) { g.text(font,font.plainSubstrByWidth(report.get(i),w),x,y,Ui.TEXT, Ui.textShadow());y+=12; }
+        g.text(font,"New JARs load immediately. Replacing/removing loaded JARs requires a restart. Esc: back",x,height-16,Ui.MUTED, Ui.textShadow());
     }
     @Override public boolean mouseClicked(MouseButtonEvent event,boolean doubled) {
         int x=left(),y=top()+74,w=Math.min(650,width-x-12);

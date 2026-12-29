@@ -17,13 +17,15 @@ public final class BaritoneSideload {
             try(var entries=Files.list(mods)) {
                 for(Path entry:entries.filter(p->p.toString().endsWith(".jar")).toList()) {
                     if(Files.isSymbolicLink(entry)) continue;
+                    boolean found=false;
                     try(var jar=new java.util.zip.ZipFile(entry.toFile())) {
                         var metadata=jar.getEntry("fabric.mod.json");
                         if(metadata!=null) try(var input=jar.getInputStream(metadata)) {
                             var json=com.google.gson.JsonParser.parseString(new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
-                            if(json.has("id") && json.get("id").getAsString().equals("baritone")) { notifyRestart(); return; }
+                            if(json.has("id") && json.get("id").getAsString().equals("baritone")) found=true;
                         }
-                    } catch(java.io.IOException ignored) { }
+                    } catch(java.io.IOException | RuntimeException ignored) { }
+                    if(found) { notifyRestart(); return; }
                 }
             }
             Path target=mods.resolve("baritone-utilityclient.jar");

@@ -100,6 +100,10 @@ public class InvManager extends Module {
         if (mc.player.containerMenu != mc.player.inventoryMenu) return;
         if (!mc.player.containerMenu.getCarried().isEmpty()) return;
         if (mc.isPaused()) return;
+        // Only act with no screen or the player's own inventory open; chat, settings
+        // and other screens leave inventoryMenu current and must not see clicks.
+        if (mc.gui.screen() != null
+                && !(mc.gui.screen() instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen)) return;
 
         if (cooldown > 0) {
             cooldown--;

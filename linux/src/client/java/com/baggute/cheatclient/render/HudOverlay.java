@@ -104,7 +104,7 @@ public final class HudOverlay {
     }
 
     /** True while the overlay window is on screen and known to be excluded. */
-    public static boolean visible() {
+    public static synchronized boolean visible() {
         if (!shown || !excluded || hwnd == null) return false;
         if (CaptureGuard.readAffinity(Pointer.nativeValue(hwnd)) != WDA_EXCLUDEFROMCAPTURE) {
             excluded = false;
@@ -130,7 +130,7 @@ public final class HudOverlay {
     }
 
     /** Creates the window once and shows it, excluded. */
-    public static boolean show() {
+    public static synchronized boolean show() {
         if (!CaptureGuard.isWindows()) {
             failed = true;
             lastError = "not on Windows";
@@ -180,7 +180,7 @@ public final class HudOverlay {
         return true;
     }
 
-    public static void hide() {
+    public static synchronized void hide() {
         if (hwnd != null && shown) {
             User32.INSTANCE.ShowWindow(hwnd, SW_HIDE);
             shown = false;
@@ -220,7 +220,7 @@ public final class HudOverlay {
      * <p>Called from the client tick: twenty repaints a second is enough for text,
      * and it keeps every pixel write off the render thread's critical path.
      */
-    public static void render(com.mojang.blaze3d.platform.Window window) {
+    public static synchronized void render(com.mojang.blaze3d.platform.Window window) {
         if (com.baggute.cheatclient.stealth.ScreenBypass.panicHidden()
                 || UtilityClient.isUnloaded()
                 || com.baggute.cheatclient.stealth.StealthConfig.get().bypassMode()) {
@@ -278,6 +278,7 @@ public final class HudOverlay {
         if (UtilityClient.moduleManager == null) return;
 
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.player == null || mc.level == null) return;
         double guiScale = (double) width / Math.max(1, mc.getWindow().getGuiScaledWidth());
 
         Module module = UtilityClient.moduleManager.getByName("Hud");
@@ -464,22 +465,39 @@ public final class HudOverlay {
     /** Builds the visible region from the widget panels painted this frame. */
     private static void applyRegion() {
         if (rectangles.isEmpty()) {
-            // Empty region: the window renders nothing and shows nothing.
-            Pointer empty = Gdi32.INSTANCE.CreateRectRgn(0, 0, 0, 0);
-            User32.INSTANCE.SetWindowRgn(hwnd, empty, true);
+            applyEmptyRegion();
             return;
         }
 
         Pointer combined = Gdi32.INSTANCE.CreateRectRgn(0, 0, 0, 0);
+        if (combined == null) return;
+        boolean any = false;
         for (int[] r : rectangles) {
             Pointer piece = Gdi32.INSTANCE.CreateRectRgn(r[0], r[1], r[2], r[3]);
-            Gdi32.INSTANCE.CombineRgn(combined, combined, piece, RGN_OR);
+            if (piece == null) continue;
+            if (Gdi32.INSTANCE.CombineRgn(combined, combined, piece, RGN_OR) != 0) any = true;
             // CombineRgn copies the shape, so the piece is ours to delete.
             Gdi32.INSTANCE.DeleteObject(piece);
         }
-        // On success the system owns the region; deleting it here would be a leak
-        // or a use-after-free depending on the result, so the handle is dropped.
-        User32.INSTANCE.SetWindowRgn(hwnd, combined, true);
+        if (!any) {
+            // No valid rectangle: show nothing rather than handing SetWindowRgn a
+            // NULL region, which would remove the clip and expose the panel fill.
+            Gdi32.INSTANCE.DeleteObject(combined);
+            applyEmptyRegion();
+            return;
+        }
+        // On success the system owns the region; on failure the caller still owns it.
+        if (User32.INSTANCE.SetWindowRgn(hwnd, combined, true) == 0) {
+            Gdi32.INSTANCE.DeleteObject(combined);
+        }
+    }
+
+    private static void applyEmptyRegion() {
+        // Empty region: the window renders nothing and shows nothing.
+        Pointer empty = Gdi32.INSTANCE.CreateRectRgn(0, 0, 0, 0);
+        if (empty != null && User32.INSTANCE.SetWindowRgn(hwnd, empty, true) == 0) {
+            Gdi32.INSTANCE.DeleteObject(empty); // system did not take ownership
+        }
     }
 
     private static boolean ensureSurface(int w, int h) {
@@ -549,7 +567,7 @@ public final class HudOverlay {
      * window is resized, re-regioned or recomposed, and a dropped affinity is a HUD
      * visible in a recording, so the tick loop calls this once a second.
      */
-    public static void reassert() {
+    public static synchronized void reassert() {
         if (hwnd == null) return;
         CaptureGuard.applyToHwnd(Pointer.nativeValue(hwnd), WDA_EXCLUDEFROMCAPTURE);
         excluded = CaptureGuard.readAffinity(Pointer.nativeValue(hwnd)) == WDA_EXCLUDEFROMCAPTURE;

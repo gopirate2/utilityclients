@@ -21,6 +21,10 @@ public class Notifications extends Module {
     private static final Deque<Toast> QUEUE = new ArrayDeque<>();
     private static final int MAX_TOASTS = 5;
     private static boolean muted = false;
+    /** One-shot banner that renders even when the module is off (panic feedback). */
+    private static volatile String urgentText;
+    private static volatile long urgentBornMs;
+    private static volatile int urgentColor = 0xFFE05555;
 
     private final BoolSetting show = new BoolSetting("show", "Show toggle banners", true);
     private final IntSetting durationMs = new IntSetting("durationMs", "Banner lifetime (ms)", 2200, 500, 8000);
@@ -50,8 +54,30 @@ public class Notifications extends Module {
         }
     }
 
+    /** Shows a one-shot banner regardless of the Notifications module's state. */
+    public static void pushUrgent(String text, int color) {
+        urgentText = text;
+        urgentBornMs = System.currentTimeMillis();
+        urgentColor = color;
+    }
+
     public static void render(GuiGraphicsExtractor g, Minecraft mc) {
         if (mc.font == null) return;
+
+        String urgent = urgentText;
+        if (urgent != null) {
+            long age = System.currentTimeMillis() - urgentBornMs;
+            if (age > 2200 || age < -1000) urgentText = null;
+            else {
+                double frac = Math.max(0.0, Math.min(1.0, 1.0 - (double) age / 2200.0));
+                int alpha = (int) (255 * frac);
+                int color = (urgentColor & 0xFFFFFF) | (alpha << 24);
+                int w = mc.font.width(urgent);
+                int x = (mc.getWindow().getGuiScaledWidth() - w) / 2;
+                g.fill(x - 4, 6, x + w + 4, 18, (alpha / 3) << 24);
+                g.text(mc.font, urgent, x, 8, color, true);
+            }
+        }
 
         Notifications module = null;
         if (com.baggute.cheatclient.UtilityClient.moduleManager != null) {
@@ -63,17 +89,20 @@ public class Notifications extends Module {
             return;
         }
 
-        long now = System.currentTimeMillis();
         long lifetime = module.durationMs.get();
 
         synchronized (QUEUE) {
+            long now = System.currentTimeMillis();
             QUEUE.removeIf(t -> now - t.bornMs > lifetime);
             if (QUEUE.isEmpty()) return;
 
             int y = 8;
             for (Toast toast : QUEUE) {
                 long age = now - toast.bornMs;
-                int alpha = (int) (255 * Math.max(0.0, 1.0 - (double) age / lifetime));
+                // Clamp the fade fraction: a backward wall-clock step gives a negative
+                // age, which previously overflowed the alpha byte.
+                double frac = Math.max(0.0, Math.min(1.0, 1.0 - (double) age / lifetime));
+                int alpha = (int) (255 * frac);
                 int color = ((toast.enabled ? module.onColor.get() : module.offColor.get()) & 0xFFFFFF)
                         | (alpha << 24);
                 int w = mc.font.width(toast.text);

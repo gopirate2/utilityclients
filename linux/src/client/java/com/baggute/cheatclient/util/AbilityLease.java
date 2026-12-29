@@ -16,7 +16,12 @@ public final class AbilityLease {
         return current == owner && currentAbilities == abilities;
     }
     public void apply(float nextSpeed) {
-        if (applied) {
+        if (!applied) {
+            // A fresh lease starts from whatever state exists now, not the values
+            // seen at construction (a previous lease may have restored or the player
+            // may have changed flight state in between).
+            mayfly = abilities.mayfly; flying = abilities.flying; speed = abilities.getFlyingSpeed();
+        } else {
             if (!abilities.mayfly) mayfly = false;
             if (!abilities.flying) flying = false;
             if (Float.compare(abilities.getFlyingSpeed(), writtenSpeed) != 0) speed = abilities.getFlyingSpeed();
@@ -25,7 +30,12 @@ public final class AbilityLease {
         writtenSpeed = nextSpeed; abilities.setFlyingSpeed(nextSpeed); applied = true;
     }
     public void restore(Object current) {
-        if (current != owner || !applied) return;
+        if (current != owner) return;
+        restoreOwned();
+    }
+    /** Restores the values written by this lease through its stored owner. */
+    public void restoreOwned() {
+        if (!applied) return;
         if (abilities.mayfly) abilities.mayfly = mayfly;
         if (abilities.flying) abilities.flying = flying;
         if (Float.compare(abilities.getFlyingSpeed(), writtenSpeed) == 0) abilities.setFlyingSpeed(speed);

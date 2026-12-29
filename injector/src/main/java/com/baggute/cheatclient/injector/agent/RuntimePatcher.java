@@ -77,40 +77,40 @@ final class RuntimePatcher implements ClassFileTransformer {
         boolean changed = false;
         for (MethodNode original : node.methods) {
             MethodNode method = original;
-            boolean existing = false;
-            for (AbstractInsnNode insn : method.instructions)
-                if (insn instanceof MethodInsnNode call && (call.owner.equals(BRIDGE) || call.owner.equals(GAMEPLAY)
-                        || call.owner.equals("com/baggute/cheatclient/ContainerMouseHooks"))) existing = true;
-            boolean preTickMissing = name.equals("net/minecraft/client/Minecraft") && method.name.equals("tick")
-                    && java.util.stream.StreamSupport.stream(method.instructions.spliterator(), false).noneMatch(i ->
-                    i instanceof MethodInsnNode c && c.owner.equals(GAMEPLAY) && c.name.equals("beforeTick"));
-            if (existing && !preTickMissing) continue;
-            if(name.endsWith("/Camera")&&method.name.equals("calculateFov")&&method.desc.equals("(F)F")){
-                for(AbstractInsnNode insn:method.instructions.toArray())if(insn.getOpcode()==Opcodes.FRETURN)
-                    method.instructions.insertBefore(insn,gameplay("cameraFov","(F)F"));
-                changed=true;
+            // Presence is checked per callback below, never per method: an older
+            // injected callback (e.g. blockAttack) must not suppress a newer one
+            // (e.g. afterAttack) added in the same method since the previous attach.
+            if(name.endsWith("/Camera")&&method.name.equals("calculateFov")&&method.desc.equals("(F)F")
+                    && !hasHook(method, GAMEPLAY, "cameraFov")){
+                for(AbstractInsnNode insn:method.instructions.toArray())if(insn.getOpcode()==Opcodes.FRETURN){
+                    method.instructions.insertBefore(insn,gameplay("cameraFov","(F)F"));changed=true;
+                }
             }
-            if(name.endsWith("/MouseHandler")&&method.name.equals("turnPlayer")){
+            if(name.endsWith("/MouseHandler")&&method.name.equals("turnPlayer")
+                    && !hasHook(method, GAMEPLAY, "lightmapOption")){
                 for(AbstractInsnNode insn:method.instructions.toArray())if(insn instanceof MethodInsnNode invoke
                         &&invoke.owner.equals("net/minecraft/client/OptionInstance")&&invoke.name.equals("get")&&invoke.desc.equals("()Ljava/lang/Object;")){
                     method.instructions.set(invoke,gameplay("lightmapOption","(Ljava/lang/Object;)Ljava/lang/Object;"));changed=true;
                 }
             }
-            if (name.equals("net/minecraft/client/Minecraft") && method.name.equals("tick") && method.desc.equals("()V")) {
+            if (name.equals("net/minecraft/client/Minecraft") && method.name.equals("tick") && method.desc.equals("()V")
+                    && !hasHook(method, GAMEPLAY, "beforeTick")) {
                 InsnList pre = new InsnList(); pre.add(new VarInsnNode(Opcodes.ALOAD, 0));
                 pre.add(gameplay("beforeTick", "(Ljava/lang/Object;)V")); method.instructions.insert(pre); changed = true;
             }
             if (name.equals("net/minecraft/world/entity/player/Player")
-                    && method.name.equals("entityInteractionRange") && method.desc.equals("()D")) {
+                    && method.name.equals("entityInteractionRange") && method.desc.equals("()D")
+                    && !hasHook(method, GAMEPLAY, "entityRange")) {
                 for (AbstractInsnNode insn : method.instructions.toArray()) if (insn.getOpcode() == Opcodes.DRETURN) {
                     InsnList reach = new InsnList(); reach.add(new VarInsnNode(Opcodes.ALOAD, 0));
                     reach.add(gameplay("entityRange", "(DLjava/lang/Object;)D")); method.instructions.insertBefore(insn, reach);
+                    changed = true;
                 }
-                changed = true;
             }
             if (name.equals("net/minecraft/client/Minecraft")
                     && ((method.name.equals("startAttack") && method.desc.equals("()Z"))
-                    || (method.name.equals("continueAttack") && method.desc.equals("(Z)V")))) {
+                    || (method.name.equals("continueAttack") && method.desc.equals("(Z)V")))
+                    && !hasHook(method, GAMEPLAY, "blockClick")) {
                 InsnList click = new InsnList(); click.add(new VarInsnNode(Opcodes.ALOAD, 0));
                 click.add(gameplay("blockClick", "(Ljava/lang/Object;)Z"));
                 LabelNode body = new LabelNode(); click.add(new JumpInsnNode(Opcodes.IFEQ, body));
@@ -119,8 +119,21 @@ final class RuntimePatcher implements ClassFileTransformer {
                 click.add(body); click.add(new FrameNode(Opcodes.F_SAME, 0, null, 0, null));
                 method.instructions.insert(click); changed = true;
             }
+            if (name.equals("net/minecraft/client/Minecraft") && method.name.equals("startUseItem")
+                    && method.desc.equals("()V") && !hasHook(method, GAMEPLAY, "blockUse")) {
+                // Right-click ownership (AutoClicker): the startup mixin covers this,
+                // but a late attach needs the same HEAD guard or vanilla uses the
+                // item alongside the module's own use.
+                InsnList use = new InsnList(); use.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                use.add(gameplay("blockUse", "(Ljava/lang/Object;)Z"));
+                LabelNode body = new LabelNode(); use.add(new JumpInsnNode(Opcodes.IFEQ, body));
+                use.add(new InsnNode(Opcodes.RETURN)); use.add(body);
+                use.add(new FrameNode(Opcodes.F_SAME, 0, null, 0, null));
+                method.instructions.insert(use); changed = true;
+            }
             if (name.endsWith("/MultiPlayerGameMode") && method.name.equals("useItem")
-                    && method.desc.equals("(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;")) {
+                    && method.desc.equals("(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;")
+                    && !hasHook(method, BRIDGE, "captureItemUse")) {
                 // Expand only this method so its new snapshot local survives every existing branch frame.
                 ClassNode expanded = new ClassNode();
                 new ClassReader(bytes).accept(expanded, ClassReader.EXPAND_FRAMES);
@@ -130,13 +143,15 @@ final class RuntimePatcher implements ClassFileTransformer {
                 changed = true;
             }
             if (name.endsWith("/MultiPlayerGameMode") && method.name.equals("releaseUsingItem")
-                    && method.desc.equals("(Lnet/minecraft/world/entity/player/Player;)V")) {
+                    && method.desc.equals("(Lnet/minecraft/world/entity/player/Player;)V")
+                    && !hasHook(method, GAMEPLAY, "beginBowRelease")) {
                 ClassNode expanded = new ClassNode(); new ClassReader(bytes).accept(expanded, ClassReader.EXPAND_FRAMES);
                 method = expanded.methods.stream().filter(m -> m.name.equals(original.name) && m.desc.equals(original.desc)).findFirst().orElseThrow();
                 node.methods.set(node.methods.indexOf(original), method); trackBowRelease(method); changed = true;
             }
             if (name.endsWith("/Entity") && method.name.equals("lerpMotion")
-                    && method.desc.equals("(Lnet/minecraft/world/phys/Vec3;)V")) {
+                    && method.desc.equals("(Lnet/minecraft/world/phys/Vec3;)V")
+                    && !hasHook(method, BRIDGE, "scaleMotion")) {
                 InsnList code = new InsnList();
                 code.add(new VarInsnNode(Opcodes.ALOAD, 0));
                 code.add(new VarInsnNode(Opcodes.ALOAD, 1));
@@ -146,7 +161,8 @@ final class RuntimePatcher implements ClassFileTransformer {
                 method.instructions.insert(code);
                 changed = true;
             }
-            if (name.endsWith("/LivingEntity") && method.name.equals("knockback")) {
+            if (name.endsWith("/LivingEntity") && method.name.equals("knockback")
+                    && !hasHook(method, BRIDGE, "applyKnockback")) {
                 for (AbstractInsnNode insn : method.instructions.toArray()) {
                     if (insn instanceof MethodInsnNode invoke && invoke.name.equals("setDeltaMovement")
                             && invoke.desc.equals("(DDD)V")) {
@@ -156,10 +172,11 @@ final class RuntimePatcher implements ClassFileTransformer {
                 }
             }
             if (name.endsWith("/ClientPacketListener")) {
-                if (Set.of("handleEntityPositionSync", "handleTeleportEntity", "handleRemoveEntities").contains(method.name)) {
+                if (Set.of("handleEntityPositionSync", "handleTeleportEntity", "handleRemoveEntities").contains(method.name)
+                        && !hasHook(method, BRIDGE, "flushMovement")) {
                     method.instructions.insert(call("flushMovement", "()V")); changed = true;
                 }
-                if (method.name.equals("handleExplosion")) {
+                if (method.name.equals("handleExplosion") && !hasHook(method, BRIDGE, "explosionImpulse")) {
                     for (AbstractInsnNode insn : method.instructions.toArray()) {
                         if (insn instanceof MethodInsnNode invoke && invoke.name.equals("playerKnockback")
                                 && invoke.desc.equals("()Ljava/util/Optional;")) {
@@ -174,7 +191,8 @@ final class RuntimePatcher implements ClassFileTransformer {
                     case "handleRespawn" -> "onSeedRespawn";
                     default -> null;
                 };
-                if (hook != null && Type.getArgumentTypes(method.desc).length == 1) {
+                if (hook != null && Type.getArgumentTypes(method.desc).length == 1
+                        && !hasHook(method, BRIDGE, hook)) {
                     for (AbstractInsnNode insn : method.instructions.toArray()) {
                         if (insn.getOpcode() != Opcodes.RETURN) continue;
                         InsnList code = new InsnList();
@@ -186,13 +204,17 @@ final class RuntimePatcher implements ClassFileTransformer {
                 }
             }
             if ((name.endsWith("/LocalPlayer") && method.name.equals("tick") && method.desc.equals("()V"))
-                    || (name.endsWith("/ClientLevel") && method.name.equals("disconnect"))) {
+                    && !hasHook(method, BRIDGE, "onSeedTick")
+                    || (name.endsWith("/ClientLevel") && method.name.equals("disconnect")
+                    && !hasHook(method, BRIDGE, "onSeedDisconnect"))) {
                 method.instructions.insert(call(name.endsWith("/LocalPlayer") ? "onSeedTick" : "onSeedDisconnect", "()V"));
                 changed = true;
             }
             String tail = null;
-            if (name.endsWith("/KeyboardInput") && method.name.equals("tick") && method.desc.equals("()V")) tail = "freezeInput";
-            if (name.endsWith("/Camera") && method.name.equals("update")) tail = "camera";
+            if (name.endsWith("/KeyboardInput") && method.name.equals("tick") && method.desc.equals("()V")
+                    && !hasHook(method, GAMEPLAY, "freezeInput")) tail = "freezeInput";
+            if (name.endsWith("/Camera") && method.name.equals("update")
+                    && !hasHook(method, GAMEPLAY, "camera")) tail = "camera";
             if (tail != null) {
                 for (AbstractInsnNode insn : method.instructions.toArray()) {
                     if (insn.getOpcode() != Opcodes.RETURN) continue;
@@ -201,7 +223,8 @@ final class RuntimePatcher implements ClassFileTransformer {
                     method.instructions.insertBefore(insn, code); changed = true;
                 }
             }
-            if (name.endsWith("/LivingEntity") && method.name.equals("maxUpStep") && method.desc.equals("()F")) {
+            if (name.endsWith("/LivingEntity") && method.name.equals("maxUpStep") && method.desc.equals("()F")
+                    && !hasHook(method, GAMEPLAY, "stepHeight")) {
                 for (AbstractInsnNode insn : method.instructions.toArray()) {
                     if (insn.getOpcode() != Opcodes.FRETURN) continue;
                     InsnList code = new InsnList(); code.add(new VarInsnNode(Opcodes.ALOAD, 0));
@@ -209,7 +232,8 @@ final class RuntimePatcher implements ClassFileTransformer {
                     method.instructions.insertBefore(insn, code); changed = true;
                 }
             }
-            if (name.endsWith("/LightmapRenderStateExtractor") && method.name.equals("extract")) {
+            if (name.endsWith("/LightmapRenderStateExtractor") && method.name.equals("extract")
+                    && !hasHook(method, GAMEPLAY, "lightmapOption")) {
                 for (AbstractInsnNode insn : method.instructions.toArray()) {
                     if (insn instanceof MethodInsnNode invoke && invoke.owner.equals("net/minecraft/client/OptionInstance")
                             && invoke.name.equals("get") && invoke.desc.equals("()Ljava/lang/Object;")) {
@@ -220,12 +244,14 @@ final class RuntimePatcher implements ClassFileTransformer {
             }
             InsnList guard = null;
             if (name.endsWith("/ClientPacketListener") && method.name.equals("handleMoveEntity")
-                    && method.desc.equals("(Lnet/minecraft/network/protocol/game/ClientboundMoveEntityPacket;)V")) {
+                    && method.desc.equals("(Lnet/minecraft/network/protocol/game/ClientboundMoveEntityPacket;)V")
+                    && !hasHook(method, BRIDGE, "delayMovement")) {
                 guard = new InsnList(); guard.add(new VarInsnNode(Opcodes.ALOAD, 1));
                 guard.add(call("delayMovement", "(Ljava/lang/Object;)Z"));
             }
             if (name.endsWith("/AbstractContainerScreen") && Set.of("mouseClicked", "mouseDragged", "mouseReleased").contains(method.name)
-                    && method.desc.startsWith("(Lnet/minecraft/client/input/MouseButtonEvent;")) {
+                    && method.desc.startsWith("(Lnet/minecraft/client/input/MouseButtonEvent;")
+                    && !hasHook(method, "com/baggute/cheatclient/ContainerMouseHooks", "handle")) {
                 int phase = method.name.equals("mouseClicked") ? 0 : method.name.equals("mouseDragged") ? 1 : 2;
                 InsnList mouse = new InsnList(); mouse.add(new VarInsnNode(Opcodes.ALOAD, 0));
                 mouse.add(new VarInsnNode(Opcodes.ALOAD, 1)); mouse.add(new InsnNode(Opcodes.ICONST_0 + phase));
@@ -238,26 +264,48 @@ final class RuntimePatcher implements ClassFileTransformer {
                 }
                 method.instructions.insert(mouse); changed = true;
             }
-            if (name.endsWith("/Entity") && method.name.equals("turn") && method.desc.equals("(DD)V")) {
+            if (name.endsWith("/Entity") && method.name.equals("turn") && method.desc.equals("(DD)V")
+                    && !hasHook(method, GAMEPLAY, "turn")) {
                 guard = new InsnList(); guard.add(new VarInsnNode(Opcodes.ALOAD, 0));
                 guard.add(new VarInsnNode(Opcodes.DLOAD, 1)); guard.add(new VarInsnNode(Opcodes.DLOAD, 3));
                 guard.add(gameplay("turn", "(Ljava/lang/Object;DD)Z"));
             }
-            if (name.endsWith("/GameRenderer") && method.name.equals("renderItemInHand")) {
+            if (name.endsWith("/GameRenderer") && method.name.equals("renderItemInHand")
+                    && !hasHook(method, GAMEPLAY, "hideHand")) {
                 guard = new InsnList(); guard.add(gameplay("hideHand", "()Z"));
             }
-            if (name.endsWith("/MouseHandler") && method.name.equals("onScroll") && method.desc.equals("(JDD)V")) {
+            if (name.endsWith("/MouseHandler") && method.name.equals("onScroll") && method.desc.equals("(JDD)V")
+                    && !hasHook(method, GAMEPLAY, "scroll")) {
                 guard = new InsnList(); guard.add(new VarInsnNode(Opcodes.DLOAD, 5));
                 guard.add(gameplay("scroll", "(D)Z"));
             }
             if (name.endsWith("/MultiPlayerGameMode") && method.name.equals("attack")
                     && method.desc.equals("(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;)V")) {
-                for (AbstractInsnNode insn : method.instructions.toArray()) if (insn.getOpcode() == Opcodes.RETURN) {
-                    InsnList after = new InsnList(); after.add(new VarInsnNode(Opcodes.ALOAD, 1)); after.add(new VarInsnNode(Opcodes.ALOAD, 2));
-                    after.add(gameplay("afterAttack", "(Ljava/lang/Object;Ljava/lang/Object;)V")); method.instructions.insertBefore(insn, after);
+                if (!hasHook(method, GAMEPLAY, "afterAttack")) {
+                    // Skip the early RETURN of an existing blockAttack guard: that path
+                    // returns before the attack, so afterAttack must not fire on it.
+                    java.util.Set<AbstractInsnNode> guardReturns = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                    for (AbstractInsnNode insn : method.instructions.toArray()) {
+                        if (insn instanceof MethodInsnNode c && c.owner.equals(GAMEPLAY)
+                                && c.name.equals("blockAttack") && c.desc.equals("(Ljava/lang/Object;Ljava/lang/Object;)Z")) {
+                            AbstractInsnNode branch = nextReal(insn);
+                            if (branch instanceof JumpInsnNode) {
+                                AbstractInsnNode ret = nextReal(branch);
+                                if (ret != null && ret.getOpcode() == Opcodes.RETURN) guardReturns.add(ret);
+                            }
+                        }
+                    }
+                    for (AbstractInsnNode insn : method.instructions.toArray()) {
+                        if (insn.getOpcode() != Opcodes.RETURN || guardReturns.contains(insn)) continue;
+                        InsnList after = new InsnList(); after.add(new VarInsnNode(Opcodes.ALOAD, 1)); after.add(new VarInsnNode(Opcodes.ALOAD, 2));
+                        after.add(gameplay("afterAttack", "(Ljava/lang/Object;Ljava/lang/Object;)V")); method.instructions.insertBefore(insn, after);
+                        changed = true;
+                    }
                 }
-                guard = new InsnList(); guard.add(new VarInsnNode(Opcodes.ALOAD, 1)); guard.add(new VarInsnNode(Opcodes.ALOAD, 2));
-                guard.add(gameplay("blockAttack", "(Ljava/lang/Object;Ljava/lang/Object;)Z"));
+                if (!hasHook(method, GAMEPLAY, "blockAttack")) {
+                    guard = new InsnList(); guard.add(new VarInsnNode(Opcodes.ALOAD, 1)); guard.add(new VarInsnNode(Opcodes.ALOAD, 2));
+                    guard.add(gameplay("blockAttack", "(Ljava/lang/Object;Ljava/lang/Object;)Z"));
+                }
             }
             if (guard != null && Type.getReturnType(method.desc).equals(Type.VOID_TYPE)) {
                 LabelNode body = new LabelNode(); guard.add(new JumpInsnNode(Opcodes.IFEQ, body));
@@ -273,6 +321,21 @@ final class RuntimePatcher implements ClassFileTransformer {
     }
     private static MethodInsnNode call(String method, String descriptor) {
         return new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, method, descriptor, false);
+    }
+
+    /** True when this method already invokes the named hook callback. */
+    private static boolean hasHook(MethodNode method, String owner, String hookName) {
+        for (AbstractInsnNode insn : method.instructions)
+            if (insn instanceof MethodInsnNode call && call.owner.equals(owner) && call.name.equals(hookName))
+                return true;
+        return false;
+    }
+
+    /** Next instruction that is not a label, frame or line number. */
+    private static AbstractInsnNode nextReal(AbstractInsnNode node) {
+        AbstractInsnNode next = node == null ? null : node.getNext();
+        while (next instanceof LabelNode || next instanceof FrameNode || next instanceof LineNumberNode) next = next.getNext();
+        return next;
     }
 
     private static void trackItemUse(MethodNode method) {

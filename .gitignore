@@ -52,7 +52,6 @@ dist/update-server.local.json
 __pycache__/
 *.pyc
 
-
 # Private community tooling and local-only supporting guides
 /community-bot/
 /.github/workflows/community-bot.yml

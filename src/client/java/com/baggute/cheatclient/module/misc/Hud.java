@@ -76,8 +76,10 @@ public class Hud extends Module {
         }
     }
 
-    private final Map<Widget, BoolSetting> toggles = new EnumMap<>(Widget.class);
-    private final Map<Widget, ColorSetting> colors = new EnumMap<>(Widget.class);
+    /** The colour every widget shipped with before the HUD followed the theme. */
+    private static final int LEGACY_ACCENT = 0xFF00E5FF;
+
+    private final Map<Widget, BoolSetting> toggles = new EnumMap<>(Widget.class);    private final Map<Widget, ColorSetting> colors = new EnumMap<>(Widget.class);
     private final Map<Widget, BoolSetting> backgrounds = new EnumMap<>(Widget.class);
     private final Map<Widget, DoubleSetting> widgetScales = new EnumMap<>(Widget.class);
     private final Map<Widget, int[]> positions = new EnumMap<>(Widget.class);
@@ -160,8 +162,8 @@ public class Hud extends Module {
             if (w == null) continue;
             try {
                 parsed.put(w, new int[]{
-                        Integer.parseInt(fields[1].trim()),
-                        Integer.parseInt(fields[2].trim())
+                        Math.max(0, Integer.parseInt(fields[1].trim())),
+                        Math.max(0, Integer.parseInt(fields[2].trim()))
                 });
             } catch (NumberFormatException ignored) {
                 // A corrupt entry keeps the widget at its default instead of hiding it.
@@ -216,7 +218,8 @@ public class Hud extends Module {
     }
 
     public int[] getBounds(Widget w) {
-        return bounds.get(w);
+        int[] b = bounds.get(w);
+        return b == null ? null : b.clone();
     }
 
     // ---- widget visibility ----
@@ -303,7 +306,16 @@ public class Hud extends Module {
 
     public int getWidgetColor(Widget w) {
         ColorSetting color = colors.get(w);
-        return color == null ? getTextColor() : color.get();
+        return color == null ? getTextColor() : themed(color.get());
+    }
+
+    /**
+     * The HUD used to be hard-cyan regardless of the click-GUI theme. An untouched
+     * colour now follows the active palette accent; an explicit pick still wins, so
+     * nobody's saved HUD drifts out from under them.
+     */
+    private static int themed(int value) {
+        return value == LEGACY_ACCENT ? com.baggute.cheatclient.gui.ThemePalette.current().accent() : value;
     }
 
     public boolean hasWidgetBackground(Widget w) {
@@ -325,7 +337,7 @@ public class Hud extends Module {
     }
 
     public double getScale() { return scale.get(); }
-    public int getTextColor() { return textColor.get(); }
+    public int getTextColor() { return themed(textColor.get()); }
     public StringSetting getHiddenSetting() { return hiddenModules; }
     public String getItemCounters() { return itemCounters.get(); }
     public String getPotionFilter() { return potionFilter.get(); }

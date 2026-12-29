@@ -5,8 +5,41 @@ import com.baggute.cheatclient.module.misc.Appearance;
 
 /** Pure theme resolution allows previews and settings checks without a live renderer. */
 public final class ThemePalette {
-    public record Palette(int background, int panel, int accent, int text, int dim, int border, String style, double opacity, int radius, int borderWidth, double hover) {}
+    public record Details(int header, int sidebar, int input, int selection, int track, int controlRadius,
+                          int controlBorderWidth, double backdrop, double accentMotion, boolean textShadow) {
+        public static Details defaults(int background,int panel,int accent,int text) {
+            return new Details(blend(background,panel,.7f),background,blend(background,panel,.35f),accent,
+                    blend(panel,text,.12f),2,1,.55,0,false);
+        }
+    }
+    public record Palette(int background, int panel, int accent, int text, int dim, int border, String style,
+                          double opacity, int radius, int borderWidth, double hover, Details details) {
+        public Palette(int background,int panel,int accent,int text,int dim,int border,String style,
+                       double opacity,int radius,int borderWidth,double hover) {
+            this(background,panel,accent,text,dim,border,style,opacity,radius,borderWidth,hover,Details.defaults(background,panel,accent,text));
+        }
+    }
     private ThemePalette() {}
+
+    // Every numeric knob is bounded at one place, so a hand-edited theme file or a
+    // shared code cannot hand the renderer a 400 px corner radius or an opacity of
+    // 9. These ranges are the editor's own ranges.
+    private static int clampInt(int value, int min, int max) { return Math.max(min, Math.min(max, value)); }
+    private static double clampRange(double value, double min, double max) {
+        return Double.isFinite(value) ? Math.max(min, Math.min(max, value)) : min;
+    }
+
+    /** Clamps a palette to renderable values. Idempotent, allocation-free otherwise. */
+    public static Palette sanitize(Palette p) {
+        if (p == null) return resolve(null);
+        Details d = p.details();
+        Details safe = new Details(d.header(), d.sidebar(), d.input(), d.selection(), d.track(),
+                clampInt(d.controlRadius(), 0, 4), clampInt(d.controlBorderWidth(), 0, 1),
+                clampRange(d.backdrop(), 0, .9), clampRange(d.accentMotion(), 0, .5), d.textShadow());
+        return new Palette(p.background(), p.panel(), p.accent(), p.text(), p.dim(), p.border(), p.style(),
+                clampRange(p.opacity(), .55, 1), clampInt(p.radius(), 0, 16), clampInt(p.borderWidth(), 0, 3),
+                clampRange(p.hover(), 0, .5), safe);
+    }
     public static Palette current() {
         var manager = UtilityClient.moduleManager;
         return resolve(manager != null && manager.getByName("Appearance") instanceof Appearance a ? a : null);
@@ -33,9 +66,15 @@ public final class ThemePalette {
             case "Custom" -> { bg = a.background.get() | 0xFF000000; accent = a.accent.get() | 0xFF000000; text = a.text.get() | 0xFF000000; panel = a.customSurfaceColors.get() ? a.panel.get() | 0xFF000000 : blend(bg,text,.06f); }
         }
         boolean explicit=name.equals("Custom")&&a.customSurfaceColors.get();
-        return new Palette(bg, panel, accent, text, explicit ? a.dim.get()|0xFF000000 : blend(panel, text, 0.62f),
+        Details defaults=Details.defaults(bg,panel,accent,text);
+        boolean extended=a!=null&&a.customDetailColors.get();
+        Details details=new Details(extended?a.header.get()|0xFF000000:defaults.header(),extended?a.sidebar.get()|0xFF000000:defaults.sidebar(),
+                extended?a.input.get()|0xFF000000:defaults.input(),extended?a.selection.get()|0xFF000000:defaults.selection(),
+                extended?a.track.get()|0xFF000000:defaults.track(),a==null?2:a.controlRadius.get(),a==null?1:a.controlBorderWidth.get(),
+                a==null?.55:a.backdrop.get(),a==null?0:a.accentMotion.get(),a!=null&&a.textShadow.get());
+        return sanitize(new Palette(bg, panel, accent, text, explicit ? a.dim.get()|0xFF000000 : blend(panel, text, 0.62f),
                 explicit ? a.border.get()|0xFF000000 : blend(panel, text, 0.16f), a == null ? "Flat" : a.style.get(),
-                a==null?1:a.opacity.get(), a==null?6:a.radius.get(), a==null?1:a.borderWidth.get(), a==null?.1:a.hover.get());
+                a==null?1:a.opacity.get(), a==null?6:a.radius.get(), a==null?1:a.borderWidth.get(), a==null?.1:a.hover.get(),details));
     }
     public static int blend(int a, int b, float fraction) {
         float t = Math.max(0, Math.min(1, fraction));

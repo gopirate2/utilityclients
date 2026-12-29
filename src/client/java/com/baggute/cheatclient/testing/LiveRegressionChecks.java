@@ -64,9 +64,14 @@ public final class LiveRegressionChecks {
             result.addProperty("ok", true);
             return result;
         } finally {
-            values.forEach(Setting::setValue);
-            velocity.setEnabled(enabled); fullbright.setEnabled(bright);
-            player.setDeltaMovement(movement); player.setOnGround(ground);
+            // Each restore is isolated: one throwing step must not skip the others and
+            // leave the player's motion or a module's state altered.
+            for (var entry : values.entrySet()) {
+                try { entry.getKey().setValue(entry.getValue()); } catch (Throwable ignored) { }
+            }
+            try { velocity.setEnabled(enabled); } catch (Throwable ignored) { }
+            try { fullbright.setEnabled(bright); } catch (Throwable ignored) { }
+            try { player.setDeltaMovement(movement); player.setOnGround(ground); } catch (Throwable ignored) { }
         }
     }
     private static void set(com.baggute.cheatclient.module.Module module, String name, Object value) {

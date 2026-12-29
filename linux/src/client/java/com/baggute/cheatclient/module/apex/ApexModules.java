@@ -80,7 +80,7 @@ public final class ApexModules {
         {"Xray", "Shows ores and chosen blocks through the terrain.", "smp"},
 
         // ---- blatant ----
-        {"MaceShieldDrain", "Hold keybind while falling to obliterate an enemy shield with the mace at huge CPS and extended reach.", "blatant"},
+        {"MaceShieldDrain", "Hold keybind while falling to break an enemy shield with charged mace hits inside interaction reach.", "blatant"},
         {"FastPlace", "Places blocks faster while right-click is held.", "blatant"},
         {"NoBreakDelay", "Strips the cooldown between block breaks.", "blatant"},
 

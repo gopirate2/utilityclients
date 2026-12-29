@@ -4,6 +4,7 @@ package com.baggute.cheatclient.util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -58,18 +59,43 @@ public final class Stealth {
     private static boolean swappedThisTick;
     private static boolean interactedThisTick;
     private static LocalPlayer sessionPlayer;
-    private static int restoreSlot = -1;
-    private static int restoreExpected = -1;
+    /** Pending hotbar restores: each entry is {slot, selection expected before retry}. */
+    private static final java.util.ArrayDeque<int[]> restoreQueue = new java.util.ArrayDeque<>();
+    /**
+     * A release that could not go out when a module was disabled. The module stops
+     * ticking, so Stealth retries this on later ticks (and drops it if the player's
+     * use already ended or changed to a different item).
+     */
+    private static LocalPlayer pendingReleasePlayer;
+    private static net.minecraft.world.item.ItemStack pendingReleaseUse;
     private static int lastRotationTick = -1;
     private static int lastAttackTick = -1;
     private static int lastSwapTick = -1;
+    /** How far the target may drift before the staged silent aim is refreshed. */
+    private static final float DIRECTED_AIM_TOLERANCE = 2.0f;
+    /** A staged aim that cannot be delivered within this many ticks is abandoned. */
+    private static final int DIRECTED_AIM_TIMEOUT_TICKS = 12;
+    private static LocalPlayer directedPlayer;
+    /** Module that owns the staged aim; another module must not cancel or replace it. */
+    private static Object directedOwner;
+    private static int directedTargetId = -1;
+    private static float directedAimYaw, directedAimPitch;
+    /** Tick the aim rotation went out; -1 when the server view is not aimed. */
+    private static int directedAimTick = -1;
+    private static int directedDriveTick = -1;
+    /** Tick this staged aim sequence began; bounds total refreshes so it cannot livelock. */
+    private static int directedStartTick = -1;
+    /** The visible camera rotation when the silent aim rotation was sent. */
+    private static float directedVisibleYaw, directedVisiblePitch;
+    /** The server is still looking along the silent aim and needs the camera view back. */
+    private static boolean directedRestorePending;
     private static Exchange exchange;
     private static boolean processingExchange;
     private static final class Exchange {
         final LocalPlayer player;
         final int source, destination;
         net.minecraft.world.item.ItemStack expectedSource, expectedDestination, expectedCursor;
-        int phase, ticks;
+        int phase, ticks, recoverTicks;
         Exchange(LocalPlayer player, int source, int destination) {
             this.player = player;
             this.source = source;
@@ -96,10 +122,46 @@ public final class Stealth {
         swappedThisTick = false;
         interactedThisTick = false;
         advanceExchange(Minecraft.getInstance());
-        if (restoreSlot >= 0 && current != null) {
-            int slot = restoreSlot;
-            if (current.getInventory().getSelectedSlot() != restoreExpected
-                    || swapSlot(Minecraft.getInstance(), slot)) restoreSlot = -1;
+        if (directedPlayer != null && directedPlayer != current) clearDirected();
+        if (directedAimTick >= 0 && (tick - directedStartTick > DIRECTED_AIM_TIMEOUT_TICKS
+                || tick - directedDriveTick > 2)) {
+            abandonDirected();
+        }
+        if (directedRestorePending && directedPlayer == current && current != null) {
+            Minecraft mc = Minecraft.getInstance();
+            if (canRotate(mc) && current.connection != null) {
+                current.connection.send(new ServerboundMovePlayerPacket.Rot(
+                        current.getYRot(), current.getXRot(), current.onGround(), current.horizontalCollision));
+                directedRestorePending = false;
+                directedPlayer = null;
+                directedOwner = null;
+                markRotation();
+            }
+        }
+        if (pendingReleasePlayer != null && current != null) {
+            if (pendingReleasePlayer != current || !current.isUsingItem()
+                    || pendingReleaseUse == null
+                    || !net.minecraft.world.item.ItemStack.isSameItemSameComponents(
+                            current.getUseItem(), pendingReleaseUse)) {
+                pendingReleasePlayer = null;
+                pendingReleaseUse = null;
+            } else if (releaseUsingItem(Minecraft.getInstance())) {
+                pendingReleasePlayer = null;
+                pendingReleaseUse = null;
+            }
+        }
+        if (!restoreQueue.isEmpty() && current != null) {
+            // LIFO per-owner restores: unwinding the newest swap first lets chained
+            // restores (A restored 0->1, then B swapped 1->2) walk back to the original
+            // slot 0; a FIFO would drop A when B's swap changed the expected selection.
+            int[] pending = restoreQueue.peekLast();
+            if (current.getInventory().getSelectedSlot() != pending[1]) {
+                // The player (or another module) changed the selection: what this entry
+                // expected is gone, so drop it rather than fighting over the hotbar.
+                restoreQueue.pollLast();
+            } else if (swapSlot(Minecraft.getInstance(), pending[0])) {
+                restoreQueue.pollLast();
+            }
         }
     }
 
@@ -145,6 +207,38 @@ public final class Stealth {
         com.baggute.cheatclient.module.misc.ActionTiming.consumed();
     }
 
+    private static void clearDirected() {
+        directedPlayer = null;
+        directedOwner = null;
+        directedTargetId = -1;
+        directedAimTick = -1;
+        directedDriveTick = -1;
+        directedStartTick = -1;
+        directedVisibleYaw = 0f;
+        directedVisiblePitch = 0f;
+        directedRestorePending = false;
+    }
+
+    /** Drop a staged aim; if a rotation is already on the wire, schedule its restore. */
+    private static void abandonDirected() {
+        if (directedAimTick >= 0) directedRestorePending = true;
+        directedTargetId = -1;
+        directedAimTick = -1;
+        directedDriveTick = -1;
+        directedStartTick = -1;
+    }
+
+    /** Module teardown: stop driving a staged aim and put the server view back. */
+    public static void cancelDirected(Minecraft mc) {
+        if (mc != null && mc.player != null && directedPlayer == mc.player) abandonDirected();
+    }
+
+    /** Module teardown that only releases an aim this owner actually staged. */
+    public static void cancelDirected(Minecraft mc, Object owner) {
+        if (mc != null && mc.player != null && directedPlayer == mc.player
+                && directedOwner == owner) abandonDirected();
+    }
+
     /** Clears the clock. Called when the client disconnects so ticks do not leak. */
     public static void reset() {
         tick = 0;
@@ -154,8 +248,10 @@ public final class Stealth {
         lastRotationTick = -1;
         lastAttackTick = -1;
         lastSwapTick = -1;
-        restoreSlot = -1;
-        restoreExpected = -1;
+        clearDirected();
+        restoreQueue.clear();
+        pendingReleasePlayer = null;
+        pendingReleaseUse = null;
         exchange = null;
         processingExchange = false;
         sessionPlayer = null;
@@ -168,12 +264,21 @@ public final class Stealth {
 
     /** Longest distance at which an entity attack is still accepted by the server. */
     public static double reachLimit(Player player) {
-        return player == null ? 3.0 : player.entityInteractionRange() + REACH_BUFFER;
+        if (player == null) return 3.0;
+        // The Reach module's hook already returns the user's chosen crosshair
+        // range. Stacking the latency buffer on top of that let a 6.0 setting
+        // reach 6.5; an active extension is the cap, buffer included.
+        player.entityInteractionRange(); // lets the Reach mixin record the raw vanilla value
+        double baseline = com.baggute.cheatclient.module.combat.Reach.rawEntityRange(player) + REACH_BUFFER;
+        double active = com.baggute.cheatclient.module.combat.Reach.activeExtension(player);
+        // Never shrink below the inactive baseline (a 3.0 Reach setting used to lower
+        // the limit from 3.5), and never stack the buffer on an active extension.
+        return active > 0 ? Math.max(active, baseline) : baseline;
     }
 
     /** Longest distance at which a use-on-block is still accepted by the server. */
     public static double blockReachLimit(Player player) {
-        return player == null ? 4.5 : player.blockInteractionRange();
+        return player == null ? 4.5 : player.blockInteractionRange() + BLOCK_REACH_BUFFER;
     }
 
     /**
@@ -199,7 +304,7 @@ public final class Stealth {
         if (player == null || pos == null) return false;
         Vec3 eye = player.getEyePosition();
         Vec3 centre = new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
-        return eye.distanceTo(centre) <= blockReachLimit(player) + BLOCK_REACH_BUFFER;
+        return eye.distanceTo(centre) <= blockReachLimit(player);
     }
 
     // ---- charge ----
@@ -227,7 +332,7 @@ public final class Stealth {
         if (mc == null || mc.player == null || mc.gameMode == null) return false;
         if (!validTarget(mc.player, target) || !canInteract(mc)) return false;
         if (com.baggute.cheatclient.module.combat.AntiMiss.shouldBlock(mc.player, target)
-                || com.baggute.cheatclient.module.combat.HitSelect.shouldBlock(mc)) return false;
+                || com.baggute.cheatclient.module.combat.HitSelect.shouldBlock(mc, target)) return false;
         if (!strengthReady(mc.player)) return false;
         return inEntityReach(mc.player, target);
     }
@@ -257,34 +362,133 @@ public final class Stealth {
 
     public static boolean attack(Minecraft mc, Entity target, boolean swingAnimation, float minimumCharge) {
         if (!Float.isFinite(minimumCharge)) return false;
-        return fire(mc, target, swingAnimation, Math.max(0.0f, Math.min(1.0f, minimumCharge)));
+        // The documented 0.95 floor is the minimum for a normal swing. Only the
+        // explicit shield-pressure paths call attackUncharged()/attackDirected()
+        // below; a per-module "minimum charge" setting may raise the floor, never
+        // lower it below the server's damage-penalty threshold.
+        return fire(mc, target, swingAnimation,
+                Math.max(MIN_ATTACK_STRENGTH, Math.min(1.0f, minimumCharge)));
     }
 
-    /** Server rotation, attack and view restoration in wire order; the local camera stays untouched. */
+    /**
+     * Staged "silent aim" attack. The aim rotation is a server-only packet on its
+     * own tick, the hit follows on a later tick once that view is on the wire, and
+     * the visible view is restored on a later tick again. The local camera is never
+     * modified by this path.
+     *
+     * <p>The previous body emitted {@code Rot(aim) -> attack -> Rot(restore)} inside
+     * one 50 ms slice. A rotation packet and an interaction packet in the same slice
+     * is the textbook snap-hit shape, and it also bypassed the per-tick arbiter.
+     * Callers ask again every tick while they want the hit; this method returns
+     * false while the aim is still travelling and true once the attack went out.
+     */
     public static boolean attackDirected(Minecraft mc, Entity target, float yaw, float pitch,
+                                         boolean swingAnimation, float minimumCharge) {
+        return attackDirected(null, mc, target, yaw, pitch, swingAnimation, minimumCharge);
+    }
+
+    /**
+     * Owner-tagged form. AutoMace and AutoStunSlam share one staged aim; a request
+     * from a module that does not own it must not cancel or replace that aim.
+     */
+    public static boolean attackDirected(Object owner, Minecraft mc, Entity target, float yaw, float pitch,
                                          boolean swingAnimation, float minimumCharge) {
         if (!Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(minimumCharge)
                 || mc == null || mc.player == null || mc.gameMode == null
-                || !validTarget(mc.player, target) || !canInteract(mc)
-                || charge(mc.player) < Math.max(0, Math.min(1, minimumCharge))
-                || com.baggute.cheatclient.module.combat.AntiMiss.shouldBlock(mc.player, target)
-                || com.baggute.cheatclient.module.combat.HitSelect.shouldBlock(mc)) return false;
-        float visibleYaw = mc.player.getYRot(), visiblePitch = mc.player.getXRot();
-        mc.player.connection.send(new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Rot(
-                yaw, Math.max(-90, Math.min(90, pitch)), mc.player.onGround(), mc.player.horizontalCollision));
-        try {
-            return attack(mc, target, swingAnimation, minimumCharge);
-        } finally {
-            mc.player.connection.send(new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Rot(
-                    visibleYaw, visiblePitch, mc.player.onGround(), mc.player.horizontalCollision));
+                || target == null || mc.player.connection == null) return false;
+        LocalPlayer player = mc.player;
+        float clampedPitch = Math.max(-90.0f, Math.min(90.0f, pitch));
+        float floor = Math.max(MIN_ATTACK_STRENGTH, Math.min(1.0f, minimumCharge));
+        if (directedPlayer != null && directedPlayer != player) clearDirected();
+        boolean staged = directedPlayer == player && directedAimTick >= 0;
+        if (staged && directedOwner != null && directedOwner != owner) return false;
+        boolean blocked = com.baggute.cheatclient.module.combat.AntiMiss.shouldBlock(player, target)
+                || com.baggute.cheatclient.module.combat.HitSelect.shouldBlock(mc, target);
+        if (!validTarget(player, target) || charge(player) < floor || blocked) {
+            if (directedPlayer == player) abandonDirected();
+            return false;
         }
+
+        if (directedPlayer == player && directedAimTick >= 0) {
+            if (player.isPassenger()) {
+                // While riding, vanilla's LocalPlayer.tick resends the camera rotation on
+                // the wire every tick before modules run. A server-only aim cannot survive
+                // that, so never fire from a stale staged view.
+                abandonDirected();
+                return false;
+            }
+            directedDriveTick = tick;
+            if (directedTargetId != target.getId()) { abandonDirected(); return false; }
+            float drift = Math.max(Math.abs(net.minecraft.util.Mth.wrapDegrees(yaw - directedAimYaw)),
+                    Math.abs(clampedPitch - directedAimPitch));
+            // If the player moved the camera after the aim packet, vanilla's own
+            // rotation packet has overwritten the silent aim on the wire. Refresh
+            // the aim on a fresh rotation tick instead of hitting from the visible
+            // view (or missing with a stale aim).
+            boolean cameraMoved = Math.abs(net.minecraft.util.Mth.wrapDegrees(
+                    player.getYRot() - directedVisibleYaw)) > 0.01f
+                    || Math.abs(player.getXRot() - directedVisiblePitch) > 0.01f;
+            if (drift > DIRECTED_AIM_TOLERANCE || cameraMoved) {
+                // The target moved out of the aimed cone. Refresh the server view on
+                // a fresh rotation tick and let the hit wait for it again.
+                if (tick > directedAimTick && canRotate(mc)) {
+                    player.connection.send(new ServerboundMovePlayerPacket.Rot(
+                            yaw, clampedPitch, player.onGround(), player.horizontalCollision));
+                    directedAimYaw = yaw;
+                    directedAimPitch = clampedPitch;
+                    directedAimTick = tick;
+                    // directedStartTick deliberately stays at the first staging tick:
+                    // continuous target drift refreshes the aim but must not extend the
+                    // timeout forever (the previous code livelocked under movement).
+                    directedVisibleYaw = player.getYRot();
+                    directedVisiblePitch = player.getXRot();
+                    markRotation();
+                }
+                return false;
+            }
+            if (tick <= directedAimTick) return false;
+            if (fire(mc, target, swingAnimation, floor)) {
+                directedAimTick = -1;
+                directedTargetId = -1;
+                directedDriveTick = -1;
+                directedStartTick = -1;
+                directedRestorePending = true;
+                return true;
+            }
+            return false;
+        }
+
+        // No staged aim. If the visible view already covers the target, vanilla has
+        // put that rotation on the wire and the click can go out on this tick.
+        if (directedRestorePending) return false;
+        float localYawError = Math.abs(net.minecraft.util.Mth.wrapDegrees(yaw - player.getYRot()));
+        float localPitchError = Math.abs(clampedPitch - player.getXRot());
+        if (localYawError <= 1.0f && localPitchError <= 1.0f)
+            return fire(mc, target, swingAnimation, floor);
+
+        if (player.isPassenger()) return false;
+        if (!canRotate(mc)) return false;
+        player.connection.send(new ServerboundMovePlayerPacket.Rot(
+                yaw, clampedPitch, player.onGround(), player.horizontalCollision));
+        directedPlayer = player;
+        directedOwner = owner;
+        directedTargetId = target.getId();
+        directedAimYaw = yaw;
+        directedAimPitch = clampedPitch;
+        directedAimTick = tick;
+        directedDriveTick = tick;
+        directedStartTick = tick;
+        directedVisibleYaw = player.getYRot();
+        directedVisiblePitch = player.getXRot();
+        markRotation();
+        return false;
     }
 
     private static boolean fire(Minecraft mc, Entity target, boolean swingAnimation, float minimumCharge) {
         if (mc == null || mc.player == null || mc.gameMode == null) return false;
         if (!validTarget(mc.player, target) || !canInteract(mc)) return false;
         if (com.baggute.cheatclient.module.combat.AntiMiss.shouldBlock(mc.player, target)
-                || com.baggute.cheatclient.module.combat.HitSelect.shouldBlock(mc)) return false;
+                || com.baggute.cheatclient.module.combat.HitSelect.shouldBlock(mc, target)) return false;
         if (charge(mc.player) < minimumCharge) return false;
         if (!inEntityReach(mc.player, target)) return false;
 
@@ -316,29 +520,36 @@ public final class Stealth {
     }
 
     /**
-     * Lunge attribute swap: sample the ready fast-hand charge, then equip and
-     * stab before the next equipment update. This atomic action deliberately
-     * keeps the swap and stab together; an intervening tick loses the attributes.
+     * Convenience form of {@link #lungeAttack(Minecraft, int, Entity, boolean)}:
+     * the spear slot is selected on one tick and the stab goes out on a later tick
+     * once the server already knows the spear is held.
      */
     public static boolean attack(Minecraft mc, int spearSlot, Entity target) {
         return lungeAttack(mc, spearSlot, target, false);
     }
 
-    /** An intentional miss makes an empty swing; a null target alone would still find spear victims. */
+    /**
+     * Staged spear lunge: the carried-item packet goes out alone (returns false)
+     * and the stab follows on a later tick. The previous atomic body sent both in
+     * one 50 ms slice, so the server resolved the stab against the previous hotbar
+     * slot. An intentional miss makes an empty swing; a null target alone would
+     * still find spear victims.
+     */
     public static boolean lungeAttack(Minecraft mc, int spearSlot, Entity target, boolean intentionalMiss) {
         if (!canInteract(mc) || !strengthReady(mc.player) || spearSlot < 0 || spearSlot > 8) return false;
         if (target != null && (!validTarget(mc.player, target) || !inEntityReach(mc.player, target)
                 || com.baggute.cheatclient.module.combat.AntiMiss.shouldBlock(mc.player, target)
-                || com.baggute.cheatclient.module.combat.HitSelect.shouldBlock(mc))) return false;
+                || com.baggute.cheatclient.module.combat.HitSelect.shouldBlock(mc, target))) return false;
         PiercingWeapon weapon = mc.player.getInventory().getItem(spearSlot)
                 .get(net.minecraft.core.component.DataComponents.PIERCING_WEAPON);
         if (weapon == null || mc.player.getCooldowns().isOnCooldown(mc.player.getInventory().getItem(spearSlot))) return false;
-        // Sample charge while the fast-hand attributes still apply, then select
-        // and stab in wire order before the next equipment update.
+        // One packet class per tick: the carried-item packet goes out alone and
+        // the stab follows on a later tick once the server already knows the spear
+        // is held. The previous body sent both in the same 50 ms slice, so the
+        // server resolved the stab against the previous hotbar slot.
         if (mc.player.getInventory().getSelectedSlot() != spearSlot) {
-            mc.player.getInventory().setSelectedSlot(spearSlot);
-            sendCarriedItem(mc, spearSlot);
-            markSwap();
+            swapSlot(mc, spearSlot);
+            return false;
         }
         if (!intentionalMiss) mc.gameMode.piercingAttack(weapon);
         mc.player.swing(InteractionHand.MAIN_HAND);
@@ -400,6 +611,7 @@ public final class Stealth {
         if (mc == null || mc.player == null || mc.player.connection == null) return false;
         if (slot < 0 || slot > 8) return false;
         if (mc.player.getInventory().getSelectedSlot() == slot) return true;
+        if (mc.gui.screen() != null || mc.isPaused() || !PhysicalInput.focused(mc)) return false;
         if (swapBlocked()) return false;
 
         mc.player.getInventory().setSelectedSlot(slot);
@@ -427,7 +639,7 @@ public final class Stealth {
     public static boolean swapBlocked() {
         return swappedThisTick || rotatedThisTick || attackedThisTick || interactedThisTick
                 || ticksSinceRotation() == 1
-                || (exchange != null && !processingExchange)
+                || (exchange != null && exchange.phase < 3 && !processingExchange)
                 || !com.baggute.cheatclient.module.misc.ActionTiming.ready();
     }
 
@@ -435,8 +647,12 @@ public final class Stealth {
     public static void restoreSlot(Minecraft mc, int slot) {
         if (mc == null || mc.player == null || slot < 0 || slot > 8) return;
         if (!swapSlot(mc, slot)) {
-            restoreSlot = slot;
-            restoreExpected = mc.player.getInventory().getSelectedSlot();
+            int expected = mc.player.getInventory().getSelectedSlot();
+            // Re-queue at the tail: the newest request must be the first unwound by
+            // the LIFO drain, even when it refreshes an entry already in the queue.
+            restoreQueue.removeIf(pending -> pending[0] == slot);
+            if (restoreQueue.size() >= 16) restoreQueue.poll();
+            restoreQueue.add(new int[]{slot, expected});
         }
     }
 
@@ -466,6 +682,33 @@ public final class Stealth {
         return result;
     }
 
+    /**
+     * Phase-gated release of the currently used item. A release is an
+     * interaction packet class, so it must not share a tick with a rotation or a
+     * carried-item swap.
+     */
+    public static boolean releaseUsingItem(Minecraft mc) {
+        if (!canInteract(mc) || mc.player == null || mc.gameMode == null) return false;
+        if (!mc.player.isUsingItem()) return true;
+        mc.gameMode.releaseUsingItem(mc.player);
+        markInteraction();
+        return true;
+    }
+
+    /**
+     * Releases the current use now, or on a later tick through {@link #beginTick()}
+     * when the arbiter/screen/pause currently refuses. For module teardown paths that
+     * run once and then stop ticking.
+     */
+    public static boolean releaseUsingItemOrQueue(Minecraft mc) {
+        if (mc == null || mc.player == null || mc.gameMode == null) return false;
+        if (!mc.player.isUsingItem()) return true;
+        if (releaseUsingItem(mc)) return true;
+        pendingReleasePlayer = mc.player;
+        pendingReleaseUse = mc.player.getUseItem().copy();
+        return false;
+    }
+
     /** Select and use one hotbar item as one ordered interaction, without an equip-only tick. */
     public static net.minecraft.world.InteractionResult useItemSelected(Minecraft mc, InteractionHand hand,
             int slot, String expectedItem, float yaw, float pitch) {
@@ -476,19 +719,22 @@ public final class Stealth {
         var stack = hand == InteractionHand.OFF_HAND ? player.getOffhandItem() : player.getInventory().getItem(slot);
         if (!ModuleUtils.matches(stack, expectedItem) || player.getCooldowns().isOnCooldown(stack))
             return net.minecraft.world.InteractionResult.FAIL;
-        // Only this selection can share its use. Earlier swaps/rotations still fail canInteract.
+        // A carried-item packet and an item-use packet must not share a tick: the
+        // server resolves the use against the slot it knew before the swap.
         if (hand == InteractionHand.MAIN_HAND && player.getInventory().getSelectedSlot() != slot) {
-            player.getInventory().setSelectedSlot(slot);
-            markSwap();
-            sendCarriedItem(mc, slot);
+            swapSlot(mc, slot);
+            return net.minecraft.world.InteractionResult.PASS;
         }
         float oldYaw = player.getYRot(), oldPitch = player.getXRot();
         try {
             player.setYRot(yaw);
             player.setXRot(net.minecraft.util.Mth.clamp(pitch, -90.0f, 90.0f));
-            return mc.gameMode.useItem(player, hand);
+            net.minecraft.world.InteractionResult result = mc.gameMode.useItem(player, hand);
+            // Only a use that actually went out spends the tick's interaction budget;
+            // a FAIL sent no packet, so callers may retry another item this tick.
+            if (result != net.minecraft.world.InteractionResult.FAIL) markInteraction();
+            return result;
         } finally {
-            markInteraction();
             player.setYRot(oldYaw);
             player.setXRot(oldPitch);
         }
@@ -514,7 +760,7 @@ public final class Stealth {
     public static net.minecraft.world.InteractionResult useItemOn(Minecraft mc, InteractionHand hand,
             net.minecraft.world.phys.BlockHitResult hit) {
         if (!canInteract(mc) || hit == null || !inBlockReach(mc.player, hit.getBlockPos())
-                || mc.player.getEyePosition().distanceTo(hit.getLocation()) > blockReachLimit(mc.player) + BLOCK_REACH_BUFFER)
+                || mc.player.getEyePosition().distanceTo(hit.getLocation()) > blockReachLimit(mc.player))
             return net.minecraft.world.InteractionResult.FAIL;
         net.minecraft.world.InteractionResult result = mc.gameMode.useItemOn(mc.player, hand, hit);
         markInteraction();
@@ -593,6 +839,13 @@ public final class Stealth {
                 job.capture();
             } else if (!mc.player.inventoryMenu.getCarried().isEmpty()) {
                 // Cancelled exchanges retain their cursor; return it without dropping items.
+                if (++job.recoverTicks > 20) {
+                    // Nothing accepts the carried stack (full inventory). Never hold
+                    // the whole arbiter hostage: the cursor item stays with the player
+                    // and every other action resumes.
+                    exchange = null;
+                    return;
+                }
                 var carried = mc.player.inventoryMenu.getCarried();
                 for (int slot = 9; slot <= 44; slot++) {
                     var destination = mc.player.inventoryMenu.getSlot(slot);

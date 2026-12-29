@@ -127,8 +127,19 @@ public final class JvmScanner {
             for (String token : tokens(text)) {
                 if (token.equals("net.minecraft.client.main.main") || token.equals("net.fabricmc.loader.impl.launch.knot.knotclient")) return true;
             }
-            return !gameDirectory.isBlank() && (text.contains("knotclient") || text.contains("org.prismlauncher.entrypoint")
-                    || text.contains("net.fabricmc.devlaunchinjector.main") && text.contains("fabric.dli.env=client"));
+            // Substring fallbacks cover launcher entrypoints and the Fabric dev
+            // launcher whose game main class sits inside a longer argument. They are
+            // accepted only for a real game JVM: a game directory is present, the JVM
+            // is not a launcher wrapper, and an explicit client marker is on the
+            // command line. The old unparenthesised expression let any process with a
+            // game directory and the bare word "knotclient" qualify.
+            if (gameDirectory.isBlank() || isLauncher()) return false;
+            boolean clientMarker = text.contains("net.minecraft.client.main")
+                    || text.contains("fabric.dli.env=client")
+                    || text.contains("fabric.gamejarpath");
+            return clientMarker && (text.contains("knotclient")
+                    || text.contains("org.prismlauncher.entrypoint")
+                    || (text.contains("net.fabricmc.devlaunchinjector.main") && text.contains("fabric.dli.env=client")));
         }
 
         public String shortDescription() {

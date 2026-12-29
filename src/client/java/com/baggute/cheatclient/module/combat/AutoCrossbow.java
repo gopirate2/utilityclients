@@ -77,7 +77,7 @@ public final class AutoCrossbow extends Module {
         if (keyCode == xbow.getKey()) requested = true;
     }
 
-    @Override public void onInputSuspended() { onDisable(); }
+    @Override public void onInputSuspended() { restoreAimAndDisable(); }
 
     @Override
     public void onTick() {
@@ -128,8 +128,7 @@ public final class AutoCrossbow extends Module {
         if (mc.player.isUsingItem()) {
             if (mc.player.getUseItem() != ownedUse) return;
             if (mc.player.getTicksUsingItem() >= CrossbowItem.getChargeDuration(held, mc.player)) {
-                mc.gameMode.releaseUsingItem(mc.player);
-                com.baggute.cheatclient.util.Stealth.markInteraction();
+                if (!com.baggute.cheatclient.util.Stealth.releaseUsingItem(mc)) return;
                 ownedUse = null;
             }
             return;
@@ -144,12 +143,12 @@ public final class AutoCrossbow extends Module {
                 missYaw = savedYaw + offset;
                 missPitch = net.minecraft.util.Mth.clamp(savedPitch + offset, -89.0f, 89.0f);
                 pendingFire = true;
+                rotationDirty = true;
                 return;
             }
             shoot(mc);
         } else {
             com.baggute.cheatclient.util.Stealth.useItem(mc, InteractionHand.MAIN_HAND);
-            com.baggute.cheatclient.util.Stealth.markInteraction();
             if (mc.player.isUsingItem()) ownedUse = mc.player.getUseItem();
         }
     }
@@ -172,19 +171,38 @@ public final class AutoCrossbow extends Module {
 
     @Override
     protected void onEnable() {
+        Minecraft mc = Minecraft.getInstance();
         lastShotMs = 0;
         rotationDirty = false;
         pendingFire = false;
         requested = false;
-        ownedUse = null;
+        if (mc.player == null || !mc.player.isUsingItem() || mc.player.getUseItem() != ownedUse)
+            ownedUse = null;
     }
 
     @Override
     protected void onDisable() {
+        restoreAimAndDisable();
+    }
+
+    /** Put the view back before dropping a miss/restore rotation in flight. */
+    private void restoreAimAndDisable() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null && mc.gameMode != null && ownedUse != null
-                && mc.player.isUsingItem() && mc.player.getUseItem() == ownedUse)
-            mc.gameMode.releaseUsingItem(mc.player);
+                && mc.player.isUsingItem() && mc.player.getUseItem() == ownedUse) {
+            // A refused release (screen open, paused, arbiter busy) would die with the
+            // module, which no longer ticks once disabled. Stealth's retry queue owns
+            // the release after this call, and drops it if the use already ended.
+            com.baggute.cheatclient.util.Stealth.releaseUsingItemOrQueue(mc);
+        }
+        if (rotationDirty && mc.player != null
+                && (mc.player.getYRot() != savedYaw || mc.player.getXRot() != savedPitch)) {
+            // Disabled modules do not tick, so the saved view has to be restored in one
+            // step instead of leaving the camera parked on a miss offset.
+            mc.player.setYRot(savedYaw);
+            mc.player.setXRot(savedPitch);
+            com.baggute.cheatclient.util.Stealth.markRotation();
+        }
         pendingFire = requested = false;
         ownedUse = null;
         rotationDirty = false;

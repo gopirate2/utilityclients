@@ -27,6 +27,7 @@ public final class CartGrabber extends Module {
     private final IntSetting targetSlot =
             new IntSetting("targetSlot", "TNT minecart hotbar slot", 1, 1, 9);
     private int cooldown;
+    private net.minecraft.client.player.LocalPlayer owner;
     private final IntSetting refillTicks = new IntSetting("refillTicks", "Ticks between refill attempts", 2, 1, 40);
     private final BoolSetting replaceOccupied = new BoolSetting("replaceOccupied", "Replace other items in the target slot", true);
 
@@ -40,6 +41,7 @@ public final class CartGrabber extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && owner != mc.player) { owner = mc.player; cooldown = 0; }
         if (cooldown > 0) cooldown--;
         if (mc.player == null || mc.gameMode == null) return;
         if (cooldown > 0) return;
@@ -67,4 +69,10 @@ public final class CartGrabber extends Module {
             return;
         }
     }
+
+    @Override
+    protected void onEnable() { cooldown = 0; }
+
+    @Override
+    protected void onDisable() { cooldown = 0; owner = null; }
 }

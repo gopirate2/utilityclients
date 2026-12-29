@@ -69,7 +69,7 @@ public class TerminalScreen extends Screen {
         Ui.shadow(g, x, y, w, h);
         Ui.frame(g, x, y, w, h, 0xF30A0C10);
 
-        g.text(this.font, "TERMINAL", x + 10, y + 7, Ui.TEXT, true);
+        g.text(this.font, "TERMINAL", x + 10, y + 7, Ui.TEXT, Ui.textShadow());
         int statusColor = InjectorBridge.isInjected() ? Ui.GREEN : Ui.MUTED;
         String status = InjectorBridge.label();
         g.text(this.font, status, x + w - 10 - this.font.width(status), y + 7, statusColor, false);

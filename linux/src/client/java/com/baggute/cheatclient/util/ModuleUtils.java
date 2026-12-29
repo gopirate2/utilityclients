@@ -39,7 +39,7 @@ public final class ModuleUtils {
         String path = path(stack);
         if (path.isEmpty()) return false;
         for (String name : names) if (path.equals(name)) return true;
-        for (String name : names) if (path.contains(name)) return true;
+        for (String name : names) if (name != null && !name.isEmpty() && path.contains(name)) return true;
         return false;
     }
 

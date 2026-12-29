@@ -17,9 +17,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -85,7 +87,12 @@ public final class FriendsManager {
     }
 
     public static synchronized int size() {
-        return Math.max(UUIDS.size(), NAMES.size());
+        return entries().size();
+    }
+
+    /** Cheap emptiness test for the render path, without building the row list. */
+    public static synchronized boolean isEmpty() {
+        return UUIDS.isEmpty() && NAMES.isEmpty();
     }
 
     /** Row labels for the GUI, sorted. */
@@ -115,6 +122,9 @@ public final class FriendsManager {
         String input = raw.trim();
         if (input.isEmpty()) return false;
 
+        Set<UUID> oldUuids = new LinkedHashSet<>(UUIDS);
+        Set<String> oldNames = new LinkedHashSet<>(NAMES);
+        Map<String, UUID> oldAssociations = new LinkedHashMap<>(ASSOCIATIONS);
         UUID parsed = parseUuid(input);
         String name = parsed != null ? nameOf(parsed) : input;
         UUID resolved = parsed != null ? parsed : resolveUuid(input);
@@ -123,8 +133,14 @@ public final class FriendsManager {
         boolean changed = false;
         if (resolved != null && UUIDS.add(resolved)) changed = true;
         if (name != null && !name.isBlank() && NAMES.add(key(name))) changed = true;
-        if (changed) save();
-        return changed;
+        // Report failure when disk persistence failed: the caller must not claim a
+        // friend was added while friends.json still holds the previous list.
+        if (!changed) return false;
+        if (save()) return true;
+        // A failed write also restores memory: keeping the entry in memory would make
+        // a retry see it as already listed and never attempt the write again.
+        restore(oldUuids, oldNames, oldAssociations);
+        return false;
     }
 
     /** Removes by name or UUID; returns true when something was actually removed. */
@@ -133,6 +149,9 @@ public final class FriendsManager {
         String input = raw.trim();
         if (input.isEmpty()) return false;
 
+        Set<UUID> oldUuids = new LinkedHashSet<>(UUIDS);
+        Set<String> oldNames = new LinkedHashSet<>(NAMES);
+        Map<String, UUID> oldAssociations = new LinkedHashMap<>(ASSOCIATIONS);
         UUID parsed = parseUuid(input);
         UUID resolved = parsed != null ? parsed : ASSOCIATIONS.get(key(input));
         if (resolved == null) resolved = resolveUuid(input);
@@ -145,8 +164,16 @@ public final class FriendsManager {
         UUID removed = resolved;
         ASSOCIATIONS.entrySet().removeIf(e -> e.getKey().equals(key(input))
                 || (removed != null && removed.equals(e.getValue())));
-        if (changed) save();
-        return changed;
+        if (!changed) return false;
+        if (save()) return true;
+        restore(oldUuids, oldNames, oldAssociations);
+        return false;
+    }
+
+    private static void restore(Set<UUID> uuids, Set<String> names, Map<String, UUID> associations) {
+        UUIDS.clear(); UUIDS.addAll(uuids);
+        NAMES.clear(); NAMES.addAll(names);
+        ASSOCIATIONS.clear(); ASSOCIATIONS.putAll(associations);
     }
 
     public static synchronized void clear() {
@@ -163,26 +190,28 @@ public final class FriendsManager {
     }
 
     public static synchronized void load() {
-        UUIDS.clear();
-        NAMES.clear();
-        ASSOCIATIONS.clear();
         Path path = file();
         if (!Files.exists(path)) return;
         try {
             JsonElement parsed = JsonParser.parseString(Files.readString(path));
-            fromJson(parsed.isJsonObject() ? parsed.getAsJsonObject() : new JsonObject());
+            if (!parsed.isJsonObject()) throw new IllegalArgumentException("friends root is not an object");
+            fromJson(parsed.getAsJsonObject());
         } catch (Exception exception) {
+            // Leave the previous in-memory list untouched on a corrupt read so
+            // the next mutation cannot save an empty list over valid data.
             UtilityClient.LOGGER.error("[Friends] failed to read {}", path, exception);
         }
     }
 
-    public static synchronized void save() {
+    public static synchronized boolean save() {
         Path path = file();
         try {
             Files.createDirectories(path.getParent());
             com.baggute.cheatclient.util.AtomicFiles.writeString(path, GSON.toJson(toJson()));
+            return true;
         } catch (IOException exception) {
             UtilityClient.LOGGER.error("[Friends] failed to write {}", path, exception);
+            return false;
         }
     }
 

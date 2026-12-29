@@ -21,8 +21,12 @@ injector installation, launcher creation, and completion. The **Launch when done
 controls whether the injector opens afterward.
 
 Installed JARs and existing settings live in `%APPDATA%\depends`. The private runtime
-lives in `%LOCALAPPDATA%\UtilityClient\versions`. Desktop and Start menu shortcuts
-open the installed `UtilityClient.exe` launcher. The setup verifies each saved shortcut target.
+lives in `%LOCALAPPDATA%\UtilityClient\versions`. The Start menu entry is written on every
+install and opens the installed `UtilityClient.exe` launcher. A **Desktop shortcut** is
+opt-in: tick the checkbox next to **Launch when done** (or pass `--desktop-shortcut` to the
+setup EXE) and only then does an icon land on the desktop. `--no-desktop-shortcut` clears it
+again, and uninstall still removes a desktop icon left over from an earlier build. The setup
+verifies each saved shortcut target.
 The launcher checks for a visible injector window and records startup errors in
 `%APPDATA%\depends\launcher.log`; startup failures also show an error dialog.
 The setup window provides **LAUNCH** and **OPEN INSTALL FOLDER** controls.
@@ -195,10 +199,26 @@ version once; subsequent compatible releases do not require another bootstrapper
 Release publishers must upload `UtilityClient-Update.zip` and its `.sha256` sidecar (or provide
 the GitHub asset digest). The update ZIP contains `Payload.zip`, `LinuxBundle.zip` and
 `update.json` with schema 1, repository/version/build and both bundle hashes. Existing releases
-without this format are skipped. Building creates these artifacts locally; no release is published
-automatically. Direct injector downloads also need a matching asset checksum when GitHub supplies
-no digest. The Windows payload includes `package.json` with checksums for every installed
+without this format are skipped. Direct injector downloads also need a matching asset checksum
+when GitHub supplies no digest. The Windows payload includes `package.json` with checksums for every installed
 package member. Both platform release bundles include `SHA256SUMS`.
+
+One command builds and publishes. Every build becomes its own release, tagged
+`v<version>-b<first 8 of the payload digest>`, so a rebuild never collides with the release
+it replaced and the release list reads as a build history:
+
+```powershell
+$env:GH_TOKEN = 'ghp_...'          # repo scope once per shell
+.\dist\release.ps1                 # patch bump, Windows + Linux build, publish
+.\dist\release.ps1 -Notes 'combat fixes'
+.\dist\release.ps1 -NoBump -SkipBuild -NoPublish   # dry run against the current artifacts
+```
+
+`release.ps1` moves the patch version in `gradle.properties` before the build, so the jar name,
+the manifest version and the tag agree. `publish-release.py` uploads to a draft, verifies every
+asset digest, then flips the release public with `make_latest`. A failed upload leaves the draft
+in place for a retry instead of publishing a partial update. Pushing to `main` or `master` runs
+the same publication in `.github/workflows/release.yml`.
 
 CLI maintenance uses `--health`, `--export-linux <zip>`, `--uninstall --confirm` (optionally
 `--remove-settings`), `--check-updates`, or `--quiet --update-package <zip> --package-sha256

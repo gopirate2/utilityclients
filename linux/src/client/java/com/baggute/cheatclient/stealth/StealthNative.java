@@ -26,7 +26,7 @@ public final class StealthNative {
     public interface Lib extends Library {
         int uc_install();
 
-        void uc_uninstall();
+        int uc_uninstall();
 
         void uc_set_overlay(int texture, int width, int height);
 
@@ -64,22 +64,38 @@ public final class StealthNative {
      * construction.
      */
     private static boolean extractBundled(Path target) {
+        Path staging = target.resolveSibling(target.getFileName() + ".part");
         try (InputStream in = StealthNative.class.getClassLoader().getResourceAsStream(RESOURCE)) {
             if (in == null) return false;
 
             Path parent = target.getParent();
             if (parent != null) Files.createDirectories(parent);
 
-            Path staging = target.resolveSibling(target.getFileName() + ".part");
             Files.copy(in, staging, StandardCopyOption.REPLACE_EXISTING);
-            Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
+            try {
+                Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+                Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING);
+            }
 
             LogManager.hide(target);
             return Files.isRegularFile(target);
         } catch (Throwable failure) {
             lastError = "extract failed: " + failure.getClass().getSimpleName();
             LogManager.log("WARN", lastError, failure);
+            return false;
+        } finally {
+            try { Files.deleteIfExists(staging); } catch (Exception ignored) { }
+        }
+    }
+
+    /** True when the on-disk DLL matches the bundled payload (or nothing is bundled). */
+    private static boolean bundledMatches(Path target) {
+        try (InputStream in = StealthNative.class.getClassLoader().getResourceAsStream(RESOURCE)) {
+            if (in == null) return true;
+            return java.util.Arrays.equals(in.readAllBytes(), Files.readAllBytes(target));
+        } catch (Throwable failure) {
             return false;
         }
     }
@@ -91,10 +107,15 @@ public final class StealthNative {
         attempted = true;
 
         Path dll = dllPath();
-        if (!Files.isRegularFile(dll) && !extractBundled(dll)) {
-            lastError = "missing: " + dll;
-            LogManager.log("WARN", "stealth native library not present", null);
-            return false;
+        boolean present = Files.isRegularFile(dll);
+        if (!present || !bundledMatches(dll)) {
+            // Refresh a stale or truncated DLL so a client update's new native
+            // payload is actually loaded instead of the old file on disk.
+            if (!extractBundled(dll) && !present) {
+                lastError = "missing: " + dll;
+                LogManager.log("WARN", "stealth native library not present", null);
+                return false;
+            }
         }
 
         try {
@@ -165,21 +186,34 @@ public final class StealthNative {
      * module that stayed mapped after a failed uninstall is still there - so the
      * reload only succeeds when the first uninstall actually completed.
      */
-    public static synchronized void uninstall() {
+    public static synchronized boolean uninstall() {
         Lib current = lib;
-        lib = null;
-        attempted = false;
         if (current == null) {
+            attempted = false;
             lastError = "not loaded";
-            return;
+            return true;
         }
         try {
-            current.uc_uninstall();
+            int result = current.uc_uninstall();
+            // A DLL older than the status-returning export has a void uc_uninstall;
+            // ask uc_is_installed to distinguish its undefined return from a real
+            // failure (the new DLL keeps Installed() true when removal failed).
+            if (result != 0 && current.uc_is_installed() != 0) {
+                lastError = "uninstall refused: a detour could not be removed";
+                LogManager.log("WARN", lastError, null);
+                return false;
+            }
+            lib = null;
+            attempted = false;
             lastError = "uninstalled";
             LogManager.log("INFO", "stealth native removed", null);
+            return true;
         } catch (Throwable failure) {
+            // Keep lib/attempted: the hook may still be installed, so the overlay
+            // calls must keep reaching it and ensureLoaded must not re-install.
             lastError = "uninstall failed: " + failure.getClass().getSimpleName();
             LogManager.log("WARN", lastError, failure);
+            return false;
         }
     }
 }

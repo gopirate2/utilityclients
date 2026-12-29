@@ -24,6 +24,7 @@ public final class ColorSetting extends Setting {
     @Override public JsonElement toJson() { return new JsonPrimitive(value); }
 
     @Override public void fromJson(JsonElement e) {
-        if (e != null && e.isJsonPrimitive()) value = e.getAsInt();
+        if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) return;
+        try { value = e.getAsInt(); } catch (RuntimeException ignored) { }
     }
 }

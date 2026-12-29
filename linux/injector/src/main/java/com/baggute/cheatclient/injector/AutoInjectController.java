@@ -35,10 +35,13 @@ public final class AutoInjectController {
             matches.add(candidate);
         }
         if (matches.isEmpty()) return new Decision(null, "Auto Inject waiting for a matching Minecraft client");
+        // Drop already-attempted sessions before picking: a failed or exited newest
+        // process must not hide another eligible game behind it.
+        matches.removeIf(candidate -> attempted.contains(candidate.identity()));
+        if (matches.isEmpty()) return new Decision(null, "Auto Inject already attempted the matching game(s); use Reset Attempts to retry");
         if (matches.size() > 1 && !settings.allowMultiple) return new Decision(null, "Auto Inject paused: multiple matching games; select a game folder in Launch Options");
         matches.sort(Comparator.comparingLong((Candidate c) -> c.identity().startedAtMillis()).reversed().thenComparing(c -> c.target().pid()));
         Candidate target = matches.getFirst();
-        if (attempted.contains(target.identity())) return new Decision(null, "Auto Inject already attempted PID " + target.target().pid() + "; use Reset Attempts to retry");
         long age = now - target.identity().startedAtMillis(), wait = settings.warmupSeconds * 1000L;
         if (age < wait) return new Decision(null, "Auto Inject warming up PID " + target.target().pid() + " (" + Math.max(1, (wait - age + 999) / 1000) + "s)");
         return new Decision(target, "Auto Inject ready for PID " + target.target().pid());

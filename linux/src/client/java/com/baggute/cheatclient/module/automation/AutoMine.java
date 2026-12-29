@@ -28,6 +28,7 @@ public final class AutoMine extends Module {
     private final IntSetting minDurability = new IntSetting("minDurability", "Stop at this remaining tool durability; 0 disables protection", 0, 0, 100);
 
     private BlockPos target;
+    private boolean pendingAbort;
 
     public AutoMine() {
         super("AutoMine", "Continues mining the block under the crosshair.", Category.AUTOMATION);
@@ -43,6 +44,10 @@ public final class AutoMine extends Module {
                 || mc.gui.screen() != null || mc.isPaused()) {
             abort(mc);
             return;
+        }
+        if (pendingAbort) {
+            if (!stopMining(mc)) return;
+            pendingAbort = false;
         }
 
         if (!(mc.hitResult instanceof BlockHitResult hit)
@@ -64,7 +69,7 @@ public final class AutoMine extends Module {
             return;
         }
 
-        if (!holdAttack.get() && !mc.options.keyAttack.isDown()) {
+        if (!holdAttack.get() && (mc.options == null || !mc.options.keyAttack.isDown())) {
             abort(mc);
             return;
         }
@@ -72,22 +77,42 @@ public final class AutoMine extends Module {
         if (!pos.equals(target)) {
             // The previous block is still being tracked by the game's mining state.
             abort(mc);
+            if (!com.baggute.cheatclient.util.Stealth.canInteract(mc)) return;
             target = pos.immutable();
             mc.gameMode.startDestroyBlock(pos, hit.getDirection());
+            com.baggute.cheatclient.util.Stealth.markInteraction();
             return;
         }
 
+        if (!com.baggute.cheatclient.util.Stealth.canInteract(mc)) return;
         mc.gameMode.continueDestroyBlock(pos, hit.getDirection());
+        com.baggute.cheatclient.util.Stealth.markInteraction();
     }
 
     private void abort(Minecraft mc) {
         if (target == null) return;
         target = null;
-        if (mc.gameMode != null && mc.player != null) mc.gameMode.stopDestroyBlock();
+        if (!stopMining(mc)) pendingAbort = true;
+    }
+
+    /** One phase-gated destroy-action packet; false when the arbiter defers it. */
+    private boolean stopMining(Minecraft mc) {
+        if (mc.gameMode == null || mc.player == null) return true;
+        if (!com.baggute.cheatclient.util.Stealth.canInteract(mc)) return false;
+        mc.gameMode.stopDestroyBlock();
+        com.baggute.cheatclient.util.Stealth.markInteraction();
+        return true;
     }
 
     @Override
     protected void onDisable() {
-        abort(Minecraft.getInstance());
+        Minecraft mc = Minecraft.getInstance();
+        abort(mc);
+        if (pendingAbort) {
+            // Disabled modules do not tick: still end the destroy action rather
+            // than leaving the game mining after the module is switched off.
+            if (mc.gameMode != null && mc.player != null) mc.gameMode.stopDestroyBlock();
+            pendingAbort = false;
+        }
     }
 }

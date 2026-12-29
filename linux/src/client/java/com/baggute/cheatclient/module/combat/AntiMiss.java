@@ -33,8 +33,11 @@ public final class AntiMiss extends Module {
         if (UtilityClient.moduleManager == null || mc == null || mc.player == null) return false;
         Module module = UtilityClient.moduleManager.getByName("AntiMiss");
         if (!(module instanceof AntiMiss anti) || !anti.isEnabled()) return false;
+        // Entity attack filtering only. Mining, air clicks, and non-living
+        // clicks are vanilla actions that must stay untouched; cancelling the
+        // destroy loop stopped mining entirely.
         if (!(mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit)
-                || !(hit.getEntity() instanceof LivingEntity living)) return true;
+                || !(hit.getEntity() instanceof LivingEntity living)) return false;
         return shouldBlock(mc.player, living);
     }
 

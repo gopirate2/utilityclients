@@ -70,6 +70,8 @@ public class Fullbright extends Module {
     private Double lastWritten;
     /** True once the gamma path was measured as refused and Night Vision took over. */
     private boolean usingFallback;
+    /** True once this enable cycle has tried a store write (no per-tick retry loop). */
+    private boolean pushed;
     /** True when this module is the one that put Night Vision on the player. */
     private boolean appliedNightVision;
     private net.minecraft.client.player.LocalPlayer effectPlayer;
@@ -104,6 +106,7 @@ public class Fullbright extends Module {
         effectPlayer = null;
         ownedEffect = null;
         lastWritten = null;
+        pushed = false;
 
         if (mc == null || mc.options == null) {
             UtilityClient.LOGGER.warn("[Fullbright] enabled before options existed; no gamma captured");
@@ -115,7 +118,9 @@ public class Fullbright extends Module {
         if (previousGamma == null) {
             previousGamma = storedGamma(mc);
         }
-        push(mc);
+        // An unreadable store has no honest restore value: never write it (the read
+        // override and Night Vision still cover the display).
+        if (previousGamma != null) { push(mc); pushed = true; }
         UtilityClient.LOGGER.info("[Fullbright] read override at {} (stored {}, raw {})",
                 level.get(), previousGamma, lastWritten);
     }
@@ -131,8 +136,12 @@ public class Fullbright extends Module {
         // server-side options reset all show up as a changed raw value. Writing
         // every tick would mark the options dirty 20 times a second.
         Double raw = storedGamma(mc);
-        if (raw == null || lastWritten == null || raw.doubleValue() != lastWritten.doubleValue()) {
+        // Rewrite only on readable drift (or the first write after enable). An
+        // unreadable store or a refused write must not cause a per-tick retry loop.
+        boolean drift = raw != null && lastWritten != null && raw.doubleValue() != lastWritten.doubleValue();
+        if (drift || (raw != null && !pushed)) {
             push(mc);
+            pushed = true;
             raw = storedGamma(mc);
         }
 
@@ -151,8 +160,8 @@ public class Fullbright extends Module {
     protected void onDisable() {
         Minecraft mc = Minecraft.getInstance();
         Double restore = previousGamma;
-        previousGamma = null;
         lastWritten = null;
+        pushed = false;
 
         if (mc != null) clearNightVision(mc);
         usingFallback = false;
@@ -161,7 +170,12 @@ public class Fullbright extends Module {
         try {
             // No capture means we never wrote anything, so there is nothing to put
             // back - writing 0.0 here would black the world out instead of restoring it.
-            if (restore != null) mc.options.gamma().set(restore);
+            // Also clamp into the option's own range: a raw value above 1.0 from an
+            // older build would be rejected by OptionInstance.set and leave 1.0 behind.
+            if (restore != null && Double.isFinite(restore)) {
+                mc.options.gamma().set(Math.max(0.0, Math.min(1.0, restore)));
+            }
+            previousGamma = null;
         } catch (Throwable failure) {
             UtilityClient.LOGGER.warn("[Fullbright] could not restore the stored gamma", failure);
         }

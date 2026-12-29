@@ -33,6 +33,15 @@ try {
     $form.Opacity=0; $form.ShowInTaskbar=$false
     $type.GetField('launch',$instanceFlags).GetValue($form).Checked=$false
     $form.Show(); [Windows.Forms.Application]::DoEvents()
+    $desktopOption=$type.GetField('desktopShortcut',$instanceFlags).GetValue($form)
+    if ($null -eq $desktopOption) { throw 'Desktop shortcut option is missing from the setup window.' }
+    if ($desktopOption.Checked) { throw 'Desktop shortcut must start unticked; the icon is opt-in.' }
+    if (-not $desktopOption.Parent.ClientRectangle.Contains($desktopOption.Bounds)) { throw 'Desktop shortcut option is clipped.' }
+    if ($desktopOption.Bounds.IntersectsWith($type.GetField('launch',$instanceFlags).GetValue($form).Bounds)) { throw 'Desktop shortcut option overlaps the launch option.' }
+    $desktopOption.Checked=$true
+    if (-not ($bootstrap.GetField('DesktopShortcut',$flags).GetValue($null))) { throw 'Ticking the desktop option did not reach the installer.' }
+    $desktopOption.Checked=$false
+    if ($bootstrap.GetField('DesktopShortcut',$flags).GetValue($null)) { throw 'Clearing the desktop option did not reach the installer.' }
     $percentage=$type.GetField('percent',$instanceFlags).GetValue($form)
     if (-not $percentage.Parent.ClientRectangle.Contains($percentage.Bounds)) { throw 'Percentage is clipped at initial size.' }
     Save-Preview 'setup-preview.png'

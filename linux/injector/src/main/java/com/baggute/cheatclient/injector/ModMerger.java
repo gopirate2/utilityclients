@@ -145,11 +145,24 @@ public final class ModMerger {
         for (JsonElement element : index) {
             if (!element.isJsonObject()) continue;
             JsonObject entry = element.getAsJsonObject();
-            if (entry.has("host") && wanted.equalsIgnoreCase(entry.get("host").getAsString())) {
+            if (entry.has("host") && samePath(wanted, entry.get("host").getAsString())) {
                 return entry;
             }
         }
         return null;
+    }
+
+    /** Path equality matching the platform: case-insensitive only on Windows. */
+    private static boolean samePath(String a, String b) {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")
+                ? a.equalsIgnoreCase(b) : a.equals(b);
+    }
+
+    /** True when both paths resolve to the same file on disk (symlinks, case). */
+    private static boolean sameFile(Path a, Path b) {
+        try {
+            return Files.exists(a) && Files.exists(b) && Files.isSameFile(a, b);
+        } catch (IOException | RuntimeException ignored) { return false; }
     }
 
     private static void dropEntry(JsonArray index, JsonObject entry) {
@@ -163,7 +176,7 @@ public final class ModMerger {
         catch (IOException invalid) { return new Result(false, invalid.getMessage()); }
         if (!Files.isRegularFile(hostJar)) return new Result(false, "no such jar: " + hostJar);
         if (!Files.isRegularFile(clientJar)) return new Result(false, "no such client jar: " + clientJar);
-        if (hostJar.toAbsolutePath().equals(clientJar.toAbsolutePath())) {
+        if (hostJar.toAbsolutePath().equals(clientJar.toAbsolutePath()) || sameFile(hostJar, clientJar)) {
             return new Result(false, "host and client are the same file");
         }
 

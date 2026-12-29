@@ -147,7 +147,7 @@ public class HudEditorScreen extends Screen {
 
             int labelY = y - 13;
             if (labelY < CANVAS_Y + 1) labelY = y + h + 3;
-            g.text(this.font, widget.title(), x - 2, labelY, hover || active ? Ui.TEXT : Ui.DIM, true);
+            g.text(this.font, widget.title(), x - 2, labelY, hover || active ? Ui.TEXT : Ui.DIM, Ui.textShadow());
 
             if (hover) {
                 int[] remove = removeRect(x, y, w);
@@ -170,7 +170,7 @@ public class HudEditorScreen extends Screen {
 
         g.fill(10, 4, 14, 17, Ui.accent());
         g.fill(14, 4, 18, 17, Ui.ACCENT2);
-        g.text(this.font, "HUD", 24, 4, Ui.TEXT, true);
+        g.text(this.font, "HUD", 24, 4, Ui.TEXT, Ui.textShadow());
 
         // Keep the left title clear of the buttons on narrow GUI scales.
         int buttonsLeft = buttonRect(0)[0];
@@ -214,7 +214,7 @@ public class HudEditorScreen extends Screen {
         Ui.shadow(g, card[0], card[1], card[2], card[3]);
         Ui.frame(g, card[0], card[1], card[2], card[3], 0xF80B0D12);
 
-        g.text(this.font, "ADD WIDGET", card[0] + 10, card[1] + 8, Ui.TEXT, true);
+        g.text(this.font, "ADD WIDGET", card[0] + 10, card[1] + 8, Ui.TEXT, Ui.textShadow());
         String count = hud.visibleWidgetCount() + " shown";
         g.text(this.font, count, card[0] + card[2] - 10 - this.font.width(count), card[1] + 8, Ui.MUTED, false);
         g.fill(card[0] + 8, card[1] + 21, card[0] + card[2] - 8, card[1] + 22, Ui.SOFT);
@@ -241,7 +241,7 @@ public class HudEditorScreen extends Screen {
             String mark = on ? "-" : "+";
             int markColor = on ? Ui.RED : Ui.GREEN;
             g.fill(card[0] + 10, rowY + 4, card[0] + 21, rowY + ROW_H - 3, 0x18FFFFFF);
-            g.text(this.font, mark, card[0] + 14, rowY + 5, markColor, true);
+            g.text(this.font, mark, card[0] + 14, rowY + 5, markColor, Ui.textShadow());
 
             g.text(this.font, widget.title(), card[0] + 28, rowY + 5, on ? Ui.TEXT : Ui.DIM, false);
             String state = on ? "shown" : "hidden";

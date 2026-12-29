@@ -65,8 +65,19 @@ public final class AutoWeb extends Module {
         if (stage == 0) {
             int slot = ModuleUtils.findHotbarItem(mc, "cobweb");
             if (slot < 0) { reset(); return; }
+            if (!autoSwap.get()) {
+                // autoSwap off: the player selects the web. Wait armed until it is in
+                // hand instead of dropping the request on the first tick. Nothing was
+                // swapped for, so no old slot is owed back.
+                if (!ModuleUtils.matches(mc.player.getMainHandItem(), "cobweb")) return;
+                owner = mc.player;
+                oldSlot = -1;
+                ownedSlot = mc.player.getInventory().getSelectedSlot();
+                stage = 1;
+                return;
+            }
             int previous = mc.player.getInventory().getSelectedSlot();
-            if (autoSwap.get() && !com.baggute.cheatclient.util.Stealth.swapSlot(mc, slot)) return;
+            if (!com.baggute.cheatclient.util.Stealth.swapSlot(mc, slot)) return;
             oldSlot = previous; ownedSlot = mc.player.getInventory().getSelectedSlot(); owner = mc.player;
             stage = 1;
             return;

@@ -35,9 +35,6 @@ public class NoFall extends Module {
     /** Vanilla's own on-ground tolerance, from {@code Entity#move}. */
     private static final double GROUND_EPSILON = 0.03;
 
-    /** Extra blocks of look-ahead, so a high-speed fall does not skip the landing tick. */
-    private static final double STEP_SLACK = 0.05;
-
     public NoFall() {
         super("NoFall", "Prevents fall damage.", Category.MOVEMENT);
         addSetting(minFallDistance);
@@ -57,7 +54,10 @@ public class NoFall extends Module {
         if (mc.player.fallDistance < minFallDistance.get()) return;
 
         double step = -mc.player.getDeltaMovement().y;
-        double probe = Math.max(step, GROUND_EPSILON) + STEP_SLACK;
+        // No look-ahead slack: claim the ground only when it lies within this tick's
+        // actual vertical travel. A wider probe reported onGround while the feet were
+        // still above the landing point.
+        double probe = Math.max(step, GROUND_EPSILON);
 
         if (!groundWithin(mc, probe)) return;
 

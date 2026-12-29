@@ -493,9 +493,13 @@ public final class ScreenBypass {
      */
     public static synchronized void releaseStealth() {
         if (released) return;
+        if (!StealthNative.uninstall()) {
+            // The swap hook may still be installed and the DLL may draw from the
+            // overlay's GL state: do not destroy that state or claim removal.
+            LogManager.log("WARN", "stealth release: native uninstall failed; overlay kept alive", null);
+            return;
+        }
         released = true;
-
-        StealthNative.uninstall();
 
         // Both windows, because the overlay is a separate HWND with its own
         // affinity. Leaving it set would keep a stale exclusion on a window that
@@ -657,8 +661,8 @@ public final class ScreenBypass {
 
     /** Non-Windows: the JDK walk is the only portable option, empty paths included. */
     private static String scanFallback() {
-        try {
-            return ProcessHandle.allProcesses()
+        try (var processes = ProcessHandle.allProcesses()) {
+            return processes
                     .map(ProcessHandle::info)
                     .map(info -> info.command().orElse(""))
                     .map(ScreenBypass::executableName)

@@ -94,9 +94,11 @@ public class StorageESP extends Module {
     }
 
     @Override protected void onEnable() {
+        com.baggute.cheatclient.render.StorageEspExtractor.reset();
         UtilityClient.LOGGER.info("[StorageESP] enabled");
     }
     @Override protected void onDisable() {
+        com.baggute.cheatclient.render.StorageEspExtractor.reset();
         UtilityClient.LOGGER.info("[StorageESP] disabled");
     }
 }

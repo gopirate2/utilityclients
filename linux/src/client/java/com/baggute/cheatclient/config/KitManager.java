@@ -204,7 +204,7 @@ public final class KitManager {
         final java.util.ArrayDeque<int[]> clicks = new java.util.ArrayDeque<>();
         ItemStack expectedCursor = ItemStack.EMPTY;
         ItemStack[] expectedInventory;
-        int origin = -1, ticks, delay;
+        int origin = -1, ticks, delay, cleanupTicks;
         Job(net.minecraft.client.player.LocalPlayer player) { this.player = player; java.util.Arrays.fill(wanted, ItemStack.EMPTY); }
     }
 
@@ -268,7 +268,11 @@ public final class KitManager {
                     }
                 }
             }
-            if (mc.player.inventoryMenu.getCarried().isEmpty()) pending = null;
+            // A carried stack no slot accepts (full inventory of unstackable items)
+            // must not keep the job alive forever: apply() refuses every future load
+            // while pending is set. Give the placement a bounded number of ticks,
+            // then release the job and leave the stack on the cursor for the player.
+            if (mc.player.inventoryMenu.getCarried().isEmpty() || ++job.cleanupTicks > 20) pending = null;
             return;
         }
         if (job.delay-- > 0 || com.baggute.cheatclient.util.Stealth.swapBlocked()) return;
@@ -425,7 +429,17 @@ public final class KitManager {
             JsonObject kit = decodeImport(code);
             Path target = kitDir().resolve(safe + ".json");
             Files.createDirectories(target.getParent());
-            Files.writeString(target, GSON.toJson(kit), java.nio.file.StandardOpenOption.CREATE_NEW);
+            if (Files.exists(target)) return false;
+            // Stage then move so a crash mid-write cannot leave a truncated .json
+            // that list() exposes and load() then fails to parse.
+            Path staged = Files.createTempFile(target.getParent(), ".kit-", ".tmp");
+            try {
+                Files.writeString(staged, GSON.toJson(kit));
+                // Plain same-directory move: a rename is atomic on NTFS/ext4 and, unlike
+                // ATOMIC_MOVE, refuses to replace an existing target (no silent clobber
+                // if a concurrent import/save created the file after the exists() check).
+                Files.move(staged, target);
+            } finally { Files.deleteIfExists(staged); }
             return true;
         } catch (Exception exception) {
             UtilityClient.LOGGER.error("[Kit] failed to import {}", safe, exception);

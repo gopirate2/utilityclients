@@ -54,7 +54,7 @@ public class AutoMace extends Module {
 
         // The ceiling is the server's own interaction range plus the arbiter buffer.
         this.range = new DoubleSetting("range", "Target range", 3.0, 1.0, 3.5);
-        this.minCharge = new DoubleSetting("minCharge", "Minimum attack charge (0 = any)", 0.0, 0.0, 1.0);
+        this.minCharge = new DoubleSetting("minCharge", "Minimum attack charge (0 = default 0.95 floor)", 0.0, 0.0, 1.0);
         this.missChance = new DoubleSetting("missChance", "Chance to swing air (%)", 0.0, 0.0, 100.0);
         this.cooldownTicks = new IntSetting("cooldownTicks", "Ticks between swings", 8, 1, 40);
         this.autoSwap = new BoolSetting("autoSwap", "Swap to the mace only when attacking", true);
@@ -82,6 +82,7 @@ public class AutoMace extends Module {
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
             previousSlot = -1; swapBackTicks = 0; cycleTicks = 0; aimReady = false; return;
         }
+        if (mc.options == null) return;
         if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
             previousSlot = ownedSlot = -1; swapBackTicks = 0; aimReady = false;
             attackCooldownTicks = cooldownTicks.get(); return;
@@ -104,7 +105,7 @@ public class AutoMace extends Module {
         }
 
         // Match the minimum the player selected in the shared attack gate.
-        float floor = (float) minCharge.get();
+        float floor = Math.max(Stealth.MIN_ATTACK_STRENGTH, (float) minCharge.get());
         if (Stealth.charge(mc.player) < floor) {
             aimReady = false;
             return;
@@ -146,16 +147,20 @@ public class AutoMace extends Module {
     /** Aim phase, then attack phase. Never both on the same tick. */
     private void swing(Minecraft mc, Entity target) {
         Vec3 point = AimPipeline.closestPoint(target, mc.player.getEyePosition(1.0f), 0);
+        float floor = Math.max(Stealth.MIN_ATTACK_STRENGTH, (float) minCharge.get());
 
         if (silentAim.get()) {
-            if (!Stealth.canInteract(mc)) return;
             boolean miss = missChance.get() > 0 && rng.nextDouble() * 100 < missChance.get();
-            if (miss) Stealth.swing(mc);
-            else {
+            if (miss) {
+                // Drop any staged aim so the server view is restored before the
+                // animation-only swing and the cooldown start.
+                Stealth.cancelDirected(mc, this);
+                Stealth.swing(mc);
+            } else {
                 Vec3 delta = point.subtract(mc.player.getEyePosition(1.0f));
                 float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90);
                 float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
-                if (!Stealth.attackDirected(mc, target, yaw, pitch, true, (float) minCharge.get())) return;
+                if (!Stealth.attackDirected(this, mc, target, yaw, pitch, true, floor)) return;
             }
             aimReady = false; rolledMiss = false;
             attackCooldownTicks = cooldownTicks.get();
@@ -179,7 +184,7 @@ public class AutoMace extends Module {
         if (rolledMiss) {
             Stealth.swing(mc);
         } else {
-            if (!Stealth.attack(mc, target, !silentAim.get(), (float) minCharge.get())) return;
+            if (!Stealth.attack(mc, target, !silentAim.get(), floor)) return;
         }
 
         aimReady = false;
@@ -217,8 +222,10 @@ public class AutoMace extends Module {
     private void restoreSlotIfReady(Minecraft mc) {
         if (swapBackTicks > 0) swapBackTicks--;
         if (swapBackTicks == 0 && previousSlot >= 0) {
-            if (isMace(mc.player.getMainHandItem())
-                    && mc.player.getInventory().getSelectedSlot() != previousSlot) {
+            // Ownership, not the item currently in the slot: a replaced or emptied
+            // mace stack must not strand the player on the module's slot.
+            if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() == ownedSlot
+                    && ownedSlot != previousSlot) {
                 Stealth.restoreSlot(mc, previousSlot);
             }
             previousSlot = -1;
@@ -234,10 +241,18 @@ public class AutoMace extends Module {
         return ModuleUtils.findHotbarItem(mc, "mace");
     }
     public boolean ownsClick(Minecraft mc) {
-        return isEnabled() && mc != null && mc.player != null && mc.level != null
-                && (!requireFall.get() || (AimPipeline.isFallingForCrit(mc) && mc.player.fallDistance >= fallBlocks.get()))
-                && (isMace(mc.player.getMainHandItem()) || (autoSwap.get() && findMaceSlot(mc) >= 0))
-                && pickTarget(mc, Math.min(range.get(), Stealth.reachLimit(mc.player))) != null;
+        if (!isEnabled() || mc == null || mc.player == null || mc.level == null || mc.gameMode == null) return false;
+        if (attackCooldownTicks > 0) return false;
+        if (mc.options == null || mc.gui.screen() != null || mc.isPaused()) return false;
+        // Engagement gate only. Do NOT yield to vanilla while charging or while the
+        // arbiter is phase-busy (rotation/swap this tick): vanilla's own click would
+        // then attack outside Stealth's charge floor and packet-phase gates. The
+        // module ticks every tick and sends its own click when the gates open.
+        if (onlyWhileClicking.get() && !mc.options.keyAttack.isDown()) return false;
+        if (requireFall.get()
+                && (!AimPipeline.isFallingForCrit(mc) || mc.player.fallDistance < fallBlocks.get())) return false;
+        if (!(isMace(mc.player.getMainHandItem()) || (autoSwap.get() && findMaceSlot(mc) >= 0))) return false;
+        return pickTarget(mc, Math.min(range.get(), Stealth.reachLimit(mc.player))) != null;
     }
 
     @Override
@@ -254,7 +269,9 @@ public class AutoMace extends Module {
     @Override
     protected void onDisable() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null && previousSlot >= 0 && isMace(mc.player.getMainHandItem())) {
+        Stealth.cancelDirected(mc, this);
+        if (mc.player != null && previousSlot >= 0 && ownedSlot >= 0
+                && mc.player.getInventory().getSelectedSlot() == ownedSlot) {
             Stealth.restoreSlot(mc, previousSlot);
         }
         previousSlot = -1;

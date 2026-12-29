@@ -56,7 +56,10 @@ public class PresetSwitch extends Module {
         String name = presets.get(index);
         if (manager.loadPreset(name)) {
             current.set(name);
-            Notifications.push("preset: " + name, true);
+            // Persist both the loaded preset and the new current name; without this
+            // a restart restores the pre-switch config and a stale sequence position.
+            if (manager.save()) Notifications.push("preset: " + name, true);
+            else Notifications.push("preset save failed: " + name, false);
         } else {
             Notifications.push("preset load failed: " + name, false);
         }

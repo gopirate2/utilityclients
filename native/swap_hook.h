@@ -7,7 +7,8 @@ namespace SwapHook {
 bool Install();
 
 // Removes every detour and releases GL objects owned by the hook.
-void Uninstall();
+// Returns false and keeps Installed() true when a detour could not be removed.
+bool Uninstall();
 
 // Registers the off-screen HUD texture. Called by Java every frame; cheap.
 void SetOverlay(int texture, int width, int height);

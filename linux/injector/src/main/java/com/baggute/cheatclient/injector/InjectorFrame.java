@@ -1167,6 +1167,7 @@ final class InjectorFrame extends JFrame {
                 jarPath = newest;
                 jarField.setText(newest.toString());
             }
+            warnIfStale(jarPath, ClientJar.describe(jarPath));
 
             // Name the build before it goes in: filenames and mod versions are
             // identical across releases, so the digest is the only honest label.
@@ -1635,6 +1636,15 @@ final class InjectorFrame extends JFrame {
      * replaced. A newer custom jar is left alone, so a local build still wins.
      */
     private static Path newestAvailable(Path chosen) {
+        try {
+            Path fetched = RemoteClient.cacheDir().resolve("cheatclient.jar");
+            if (chosen == null || !Files.isRegularFile(chosen) || !Files.isRegularFile(fetched)) return chosen;
+            // Only the fetched copy may supersede the selection; a local build newer
+            // than the cache still wins.
+            if (Files.getLastModifiedTime(fetched).compareTo(Files.getLastModifiedTime(chosen)) > 0) return fetched;
+        } catch (java.io.IOException | RuntimeException ignored) {
+            // Timestamp unreadable: keep the user's selection.
+        }
         return chosen;
     }
 

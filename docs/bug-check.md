@@ -1,0 +1,634 @@
+# Bug check — full tree (updated 2026-12-28)
+
+Scope: every Java file under `src/` plus the `injector/` subproject. Method: the
+original 51-item audit was re-checked against the current source after the fix
+passes; every remaining item was either fixed or is listed under residuals below.
+
+Verification:
+
+```
+.\gradlew.bat compileClientJava compileRegressionJava regressionCheck --offline --console=plain
+BUILD SUCCESSFUL
+.\gradlew.bat -p injector build --offline --console=plain
+BUILD SUCCESSFUL
+```
+
+The regression suite exercises the real module code with vanilla item components
+and a packet-capturing connection; the `AssertionError` failures fixed along the
+way were stale expectations for behavior the fixes intentionally changed (see
+"Regression expectations" below). Deliberate injected lifecycle failures and
+"broken/duplicate custom JAR" warnings in the log are part of the fault-isolation
+tests, not failures.
+
+## 1. Packet ordering / anti-cheat fixes
+
+- **`Stealth.attackDirected` is now a staged silent aim.** The old body sent
+  `Rot(aim) -> attack -> Rot(restore)` in one 50 ms slice and bypassed the
+  per-tick arbiter. The new state machine sends the aim rotation on tick T,
+  returns, lets the arbiter's rotation-gap rule pass, fires the hit on a later
+  tick, then schedules the visible-rotation restore for the next `beginTick()`.
+  The local camera is never modified. A target that drifts more than 2° is
+  re-aimed on a fresh rotation tick; an aim that cannot be delivered within 12
+  ticks, or whose module stops driving it for more than 2 ticks, is abandoned and
+  restored. `cancelDirected` lets a module tear down cleanly.
+  - `AutoMace` and `AutoStunSlam` silent paths adapted; both use
+    `Stealth.cancelDirected` on disable.
+- **`Stealth.useItemSelected`** swaps on one tick and returns
+  `InteractionResult.PASS`; the use happens on a later tick once the item is
+  held. Callers updated: `ApexImpl.autoAlien` records the original slot on the
+  swap tick and restores it after the consuming use; `AutoPearlCatch` retries
+  its phase each tick while the swap is pending.
+- **`Stealth.lungeAttack`** sends only the carried-item swap and returns false
+  when the spear is not selected; the stab follows on a later tick. `LungeSwap`'s
+  state machine was split accordingly.
+- **`Stealth.attack(mc, target, swing, minimumCharge)`** floors the minimum at
+  `0.95`; only `attackUncharged` skips the floor (no caller remains).
+- **`blockReachLimit`** now includes `BLOCK_REACH_BUFFER`; the hard-coded `+ 0.5`
+  literals in `inBlockReach`, `useItemOn`, `Placement` and `BucketActions` are
+  gone.
+- **`AutoClicker`**: no `resetAttackStrengthTicker`; charged attacks only; CPS cap
+  20 and tick-quantised; first-hold tick deferred so the vanilla press is not
+  duplicated; right-click empty-hand air produces no packet; one swing only when
+  the result asks for the client swing; `playersOnly` now applies to right-click
+  as well. `ownsAttack` / `ownsUse` are wired into `GameplayHooks.blockClick` and
+  the new `GameplayHooks.blockUse` + `MinecraftMixin.startUseItem` cancellation
+  so vanilla and the module do not both click.
+- **`ShieldBreaker`**: every hit in the burst uses the charged `Stealth.attack`
+  path; `attackUncharged` is no longer used. The SPAM timeout scales with
+  `attacksPerBurst` so the burst can wait for the mace to recharge.
+- **`AutoBreachSwap`** uses `Stealth.attack` (charged), retries its pending swing
+  and only claims clicks when it can actually act.
+- **`Triggerbot`**: charge floor `max(0.95, attackCooldown)`; jitter may only
+  lengthen the interval above `1000 / cpsCap`; W-tap restore survives a screen or
+  pause; first-hit timing unchanged.
+- **`KillAura`** uses `AimPipeline.tickRotate` (wiring the previously dead
+  `aimSpeed`) and attacks only when aimed; **`Aimbot`** rotates through
+  `AimPipeline.tickRotate` from `onRenderFrame` (gated by `Stealth.canRotate` and
+  at most once per tick); **`HitSelect`** targets only the crosshair entity and
+  no longer cancels vanilla mining.
+- **`AntiMiss`** only filters living entity attacks; miss/air/block clicks reach
+  vanilla so mining is not cancelled.
+- **`AutoJumpReset`** holds the real `keyJump` for `holdTicks` through the input
+  pass and releases it on the following tick instead of calling
+  `jumpFromGround` directly.
+- **ApexImpl**: bow release, cleanup and screen paths use
+  `Stealth.releaseUsingItem`; sprint start/stop uses `Stealth.setSprinting`;
+  `AutoSprint` no longer sends manual duplicate sprint packets; `MaceShieldDrain`
+  targets only blocking players inside `Stealth.reachLimit` and waits for charge.
+- **`AutoWalk.holdSprint`** uses `Stealth.setSprinting` rather than a bare
+  `player.setSprinting(true)`.
+
+## 2. Gameplay / correctness fixes
+
+- **AutoMine**: start/continue/stop all pass `Stealth.canInteract`; a blocked
+  stop is queued as `pendingAbort` and retried, and `onDisable` still ends the
+  destroy action so mining cannot stay stuck.
+- **AutoEat**: a stop that is phase-blocked keeps ownership and retries next
+  tick, releases via `Stealth.releaseUsingItem`, waits if the player is using
+  another item, restores the owned slot exactly once, and stops on input
+  suspension. Slot is recorded only after a successful swap.
+- **AutoInstacart**: `autoSwap=false` waits for the player to scroll to the
+  stage item instead of aborting; a cycle the module never swapped for does not
+  steal the player's selection on reset.
+- **AutoBucket**: candidate water sources are filtered by an eye-ray clip that
+  must reach that source cell first; an obstructed first candidate no longer
+  stalls the module and the dead clip result was removed.
+- **FastCart / Placement ownership (ApexImpl)**: all Placement calls go through a
+  `usePlacement` wrapper that records the original/selected slot; FastCart
+  restores via `finishOwned` after USED/FAILED and cleanup handles the rest.
+- **AutoHitCrystal (ApexImpl)**: state machine keeps the chosen base, places the
+  crystal and attacks only a crystal at that exact spawn cell, charge-gated.
+- **AutoElytra (ApexImpl)**: only drops the elytra while AutoMace is ready to
+  hit; restores it when AutoMace is no longer click-ready and on cleanup.
+- **PlateWeb (ApexImpl)**: only acts on a target standing on a pressure plate (or
+  already webbed); `Placement.useOnFace` places into `support.above()`, so
+  passing `webCell.below()` fills the head cell, and the call retries on WAITING.
+- **AutoTool (ApexImpl)** picks the fastest tool by `getDestroySpeed`; SafeAnchor
+  skips the Nether; SpearAssist requires a spear in use; SwordHit requires a
+  valid crosshair entity; AutoHeal falls back to the main inventory; AntiBot uses
+  the real `§` prefix.
+- **AutoAnchor**: owner/ownerSlot/ownedSlot tracked across placement, charge and
+  BOOM swaps; manual scroll hands ownership back; reset restores once when the
+  module still owns the selection; `onInputSuspended` resets.
+- **AutoXbow / AutoCrossbow**: item release goes through
+  `Stealth.releaseUsingItem`; a blocked release is retained as pending ownership
+  and retried; `AutoCrossbow.restoreAimAndDisable` restores the saved yaw/pitch
+  in one step because disabled modules do not tick; a miss selection marks
+  `rotationDirty` immediately.
+- **WaterWalk**: `isSource()` requires `fluidState.isSource()`; the old per-tick
+  `setPos` + `setOnGround(true)` pinning is replaced with a bounded upward
+  velocity nudge while at/below the held surface; `fallDistance` reset only while
+  held; sprint is applied on the transition through `Stealth.setSprinting`.
+- **MouseTweaks**: right-drag no longer sends a `PICKUP` per hovered slot. It
+  collects eligible slots and emits vanilla's `QUICK_CRAFT` start/add/end slots
+  on release (one item per slot), matching `AbstractContainerMenu`'s drag rules.
+- **ShareCode.applyPrepared** is transactional: module and friends snapshots are
+  captured before applying, and a failure while applying either half restores
+  both.
+- **FriendsManager.load** no longer clears the in-memory lists before parsing; a
+  corrupt read keeps the previous data. **HudMixin** reports a failing HUD layer
+  once per session. **UtilityClient**'s dead custom-`KeyEvent` subscription was
+  removed (`LateBridge.onKeyPress` is the live key path).
+
+## 3. Regression expectations updated (intentional contract changes)
+
+The suite was updated where it encoded the old buggy behaviour:
+
+- AutoMace: equip tick → aim-only `Rot` tick (camera unchanged) → arbiter gap →
+  hit → restore-`Rot` tick → slot restore; `packetsAtAttack == 2`.
+- AutoStunSlam: 13 ticks for the two staged hits (axe then mace), camera unchanged
+  and hand restored.
+- AutoBreachSwap / AutoClicker: an uncharged click is refused by the shared 0.95
+  floor; the hit goes through once charged.
+- AntiMiss: miss and block clicks are left to vanilla; only entity clicks are
+  filtered.
+- AutoJumpReset: real `keyJump` hold across the input pass, release next tick,
+  no `jumpFromGround`.
+- AutoAlienWC: swap tick (empty `USES`) then use tick (pitch 90 recorded), then
+  view restore.
+- Earlier in the same pass: pearl-catch two-tick timing for a non-selected pearl
+  slot, `atomicItemUse` swap-then-use contract, and LungeSwap's swap/stab split.
+
+## 4. Residual limits (not regressions)
+
+- `Stealth.releaseUsingItem` and `restoreSlot` are phase-gated. If a module is
+  disabled while a screen is open or the tick is phase-blocked, the release or
+  restore is retried on the next legal tick (or re-enable for modules whose
+  state is kept). Forcing it through would re-introduce the packet collision the
+  arbiter exists to prevent.
+- Apex cleanup's armor-slot restore and `releaseUsingItem` are single phase-gated
+  attempts (hotbar restore has the Stealth retry queue).
+- `ShieldBreaker` bursts are now charge-limited by design; `attacksPerBurst` is
+  an upper bound that the weapon cooldown can stretch out.
+- `ApexImpl.target()` still uses squared distance for its own candidate gate,
+  then the attack paths re-check `Stealth.inEntityReach`; unreachable candidates
+  are rejected rather than hit.
+- `WaterWalk` is a velocity nudge now; whether a server accepts it depends on its
+  own prediction checks, not on a position spoof.
+- The vendored `kaptainwutax/seedcrackerX` notes from the earlier revision still
+  apply (non-daemon pools fixed to daemon; raw types and off-thread reads remain
+  in vendored code).
+
+## 5. Round-3 audit pass (same day, later)
+
+A second full sweep (Stealth/combat regression review, util/config/GUI/core audit,
+injector/native/tooling audit) produced and fixed the following:
+
+### Stealth arbiter
+- `attackDirected` livelock: timeout is measured from `directedStartTick` (first
+  staging tick), so target drift refreshes the aim without resetting the 12-tick
+  budget.
+- Passenger handling: vanilla resends the camera rotation every tick while riding,
+  so a staged aim is abandoned on boarding and no new staging is allowed there.
+- Per-owner restore queue: `restoreQueue` (FIFO, 16 entries) replaces the single
+  global restore slot; a second module's restore no longer clobbers the first.
+- Disable-time releases: `releaseUsingItemOrQueue` + `pendingReleasePlayer` are
+  retried from `beginTick` (before the restore queue), so AutoEat / AutoXbow /
+  AutoCrossbow cannot leave an item in use when disabled by hotkey or screen.
+- `useItemSelected` spends the tick's interaction budget only when the use result
+  is not FAIL.
+- `reachLimit` no longer stacks the latency buffer on an active Reach setting and
+  never drops below the inactive baseline; `Reach.effectiveRange` records the
+  un-hooked value for that comparison.
+- `swapSlot` refuses while a screen/pause/unfocused; `HitSelect.shouldBlock(mc,
+  Entity)` withholds only the crosshair entity actually being attacked.
+- Silent aim ownership: `attackDirected(owner, ...)` / `cancelDirected(mc, owner)`;
+  `ShieldBreaker.abort()` now cancels its staged aim. AutoCrystal, ShieldBreaker
+  and AutoBreachSwap also use the staged aim.
+
+### Combat / automation
+- AutoClicker: a quick physical tap is no longer swallowed (`pressOwed` retry is
+  bounded to 12 ticks after release); due-time accumulator keeps 1-20 CPS honest;
+  `mc.options` null guard.
+- AutoMace / AutoStunSlam `ownsClick` mirror every tick gate (`canInteract` incl.
+  focus/swap/pause, charge floor / `strengthReady`) so vanilla clicks are only
+  suppressed when the module will actually act.
+- AutoCrystal / ShieldBreaker / AutoPot / AutoWeb: hotbar ownership tracking and
+  restore on abort/disable; `autoSwap=false` waits for the player to select cobweb.
+- AutoAnchor charges the anchor to `MAX_CHARGES` before detonating; same-tick block
+  state reads no longer reset the cycle.
+- Triggerbot sends STOP_SPRINTING before the attack packet and restores sprint only
+  when the attack goes out.
+- AutoMine / AutoBreachSwap / ShieldBreaker `mc.options` guards.
+- ApexImpl: `autoAlien` restores the hotbar when a post-swap precondition fails;
+  `hitCrystal` phase 2 is bounded unconditionally (~20 ticks); `maceShieldDrain`
+  returns the pre-mace slot when it has no target / is not falling.
+
+### Config, GUI, persistence, helpers
+- Click GUI saves on every close path (`removed()` override + `toggleGui()` save);
+  Escape still saves through `onClose()`.
+- `UtilityClient.unload()` saves the running enabled state before teardown and
+  disables Apex entries first so auto-enabled delegates are not persisted as
+  user-enabled; `CLIENT_STOPPING` no longer overwrites that snapshot; `saveConfig`
+  catches runtime snapshot failures.
+- `FriendsManager.save()` returns success; add/remove roll back memory when the
+  write fails; `size()` matches `entries()`; cheap `isEmpty()` for the render path.
+- `ConfigManager.save()` returns success; `ShareCode.applyPrepared` propagates write
+  failures and re-saves both restored halves after rollback.
+- `PresetSwitch` persists the loaded preset + current name and reports failure.
+- `KitManager`: a restore job cannot wedge forever on an unplaceable carried stack
+  (bounded cleanup); `importCode` stages to a temp file then does a no-clobber move.
+- `PlayerSnapshots`: 512-entry bounded cache; `isOnline` matches players only.
+- `BaritoneSideload`: malformed per-jar metadata cannot abort the scan.
+
+### Injector / native / tooling
+- HookTransformer commits `installed` keys only after the rewritten class bytes
+  exist; RuntimePatcher checks presence per callback (an older `blockAttack` no
+  longer suppresses `afterAttack`) and adds the late-attach `startUseItem` /
+  `blockUse` hook with its linkage contract entry and regression coverage.
+- AutoInjectController filters attempted sessions before selecting the newest;
+  JvmScanner auto-inject matcher is parenthesised, rejects launcher wrappers and
+  needs an explicit client marker for substring matches.
+- ModLoader timeout guard prevents a cancelled initializer from running later;
+  nested jars and the hook payload are content-addressed (one cached file per
+  digest) instead of a new temp file per attach.
+- ModMerger path matching is case-insensitive only on Windows; StartupModInstaller
+  stages/verifies the client before committing Baritone and rolls back on failure;
+  InjectorFrame prefers a strictly newer fetched client and warns for other builds.
+- Native: `LastError()` returns a per-thread copy; `Uninstall()` releases GL objects
+  across contexts and clears the original function pointers.
+- `tools/release.sh` + `linux/build.sh` + `linux/dist/build-bootstrapper.ps1` derive
+  the version from gradle.properties; the Linux bundle uses `linux/injector`;
+  the Windows installer validates SHA256SUMS and refuses plaintext HTTP;
+  MCP `audit_run` caps output (2 MB tail) and enforces a 15-minute kill timeout.
+
+### Round-3 regression updates
+- `ContainerDragChecks`: right-drag discharge exercises the QUICK_CRAFT
+  start/add/end sequence (masks 4/5/6, slot -999, `QUICK_CRAFT` input).
+- `RuntimePatchChecks`: startUseItem fixtures/frames and per-callback re-attach test.
+- `HookLinkageChecks`: `blockUse` added to the helper contract; the packaged-jar
+  check resolves the version from gradle.properties and skips stale prebuilt jars.
+- `LaunchOptionsChecks`: auto-inject matcher negatives/positives and the
+  failed-newest-attempt fallthrough.
+
+### Residuals after round 3
+- `linux/src` and `linux/injector` are a separate copy of the root trees and do not
+  yet contain all round-2/round-3 fixes; sync them (or build Linux from the root
+  sources) before publishing a Linux bundle.
+- `ApexImpl.target()` still uses squared distance for its own candidate gate, with
+  `inEntityReach` re-checks on the attack paths.
+- AutoClicker jitter remains an additive delay ("Random extra delay (ms)"), so high
+  jitter lowers the average CPS below the configured rate.
+- Native `Uninstall()` cleanup for non-current GL contexts uses `wglMakeCurrent`
+  best effort; it was not runtime-tested here (native build needs MSVC).
+
+## 6. Round-4 follow-up (verification pass on the round-3 fixes)
+
+Two read-only reviewers re-checked the round-3 changes; the confirmed items were
+fixed:
+
+- **AutoClicker**: `pressOwed` was being re-armed on every `ownsClick` call,
+  producing an extra click when releasing between scheduled CPS clicks. It is now
+  armed only on the rising edge of the physical hold (`wasHeld`), and cleared on a
+  successful module click, on timeout, on screen/pause and on enable/disable.
+- **AutoMace / AutoStunSlam**: `ownsClick` was returning false while charging or
+  when the arbiter was phase-busy, which let vanilla `startAttack` fire its own
+  click outside the charge floor and packet-phase gates. `ownsClick` is now an
+  engagement gate only (enabled, target, weapon/swap available, optional gates);
+  cooldown and return phases yield to vanilla.
+- **ApexImpl.hitCrystal**: every terminal path (no target, invalid base, placement
+  failure, phase-2 timeout, unreachable crystal, successful attack) now calls
+  `finishOwned`, so the obsidian/end-crystal slot is returned between cycles
+  instead of only on disable.
+- **AutoEat.onDisable**: the disable-time slot restore is skipped while a foreign
+  item is in use (it would cancel that use); ownership is kept for a later
+  restore. Our own queued release still runs first through `Stealth.beginTick`.
+- **Stealth restore queue**: the queue now unwinds newest-first (LIFO), so chained
+  swaps (A: 0->1, B: 1->2) walk back to the original slot instead of dropping the
+  older restore when B changed the selection.
+- **Injector follow-ups**: `AutoInjectController` filters attempted sessions before
+  the multiple-games pause (one failed game no longer blocks the other);
+  `ClientAgent`/`ModLoader` verify cached payload bytes against the SHA-256 in the
+  cache filename and replace a mismatched file; `RuntimePatcher` skips the early
+  `RETURN` of an existing `blockAttack` guard when installing `afterAttack` and only
+  sets `changed` when an insertion actually happened; `ModMerger` rejects a
+  self-merge via `Files.isSameFile`; `HookTransformer` logs "instrumented" lines
+  only after the rewritten bytes exist.
+- **Regression**: `RuntimePatchChecks.perCallbackHooks` now also covers a
+  guard-shaped `blockAttack` (asserts `afterAttack` is emitted once, on the real
+  body return only).
+
+Verification after round 4:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r4a.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector jar regressionCheck                         -> BUILD SUCCESSFUL (injector-r4.log)
+```
+
+## 7. Round-5 verification and Linux sync
+
+- **ApexImpl.hitCrystal**: `finishOwned` was guaranteed to fail on the attack tick
+  (Stealth marks the tick attacked, so the swap is phase-blocked), and the cleared
+  cycle state let the next tick start a new cycle instead of retrying the return
+  swap. Added `Owned.pendingFinish` + `endCrystalCycle`: a refused return swap is
+  retried on the following tick before anything new starts. `selectSlot` and
+  `usePlacement` now abandon prior ownership when the player's current selection
+  is no longer the one the module set, so a later `finishOwned` never restores
+  over a manual hotbar change.
+- **AutoClicker**: the deferred-press counter is checked before the click (at most
+  12 retries over 12 ticks, no off-by-one 13th attempt), and the press-edge state
+  (`pressOwed`, `wasHeld`, timer) resets when the player/level/options disappear
+  or the player changes, so a stale tap cannot fire across a world switch.
+- **AutoMace**: `onTick` guards `mc.options == null` before the `onlyWhileClicking`
+  read.
+- **Stealth restore queue**: enqueueing a restore whose expected selection is
+  already claimed by a queued entry with a different target is ignored, keeping
+  the earlier owner's original slot instead of stacking conflicting restores.
+- **Injector**: `ClientAgent.installPayload` re-verifies the cached payload digest
+  after the write/move (including the concurrent-creation path) before opening it.
+- **Render / misc**:
+  - `HudOverlay.paint()` returns when `mc.player`/`mc.level` is null (disconnect
+    while the overlay is visible); `show/hide/visible/render/reassert` are
+    synchronized on the class like `shutdown()` (GDI handle race); `applyRegion`
+    deletes the region handle when `SetWindowRgn` fails.
+  - `StreamProof`: a refused window affinity is retried on a 5 s timer instead of
+    every tick, and the outcome log only fires when the result or window changes.
+  - `Zoom`: `multiplier`/`lastFrame` reset on enable/disable so a re-enable never
+    starts from a stale partial zoom.
+  - `ModuleUtils.matches` ignores empty/null names in the substring pass.
+  - Noted false positives (no change): ApexRender trail length / obsidian radius
+    are clamped by `IntSetting` bounds (2-120, 1-16); HudOverlay potion bounds use
+    the same `widgetScale` convention as `HudRenderer.setBounds`.
+- **Linux tree sync**: `linux/src` and `linux/injector/src` were brought to the
+  current root sources (56 stale files + 13 injector files; backup at
+  `%TEMP%\uc-linux-sync-backup.zip`). Linux-only legacy `AutoXBowCart.java`
+  remains untouched/unregistered.
+
+Verification after round 5:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r5a.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector jar regressionCheck                         -> BUILD SUCCESSFUL (injector-r5b.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r5a.log)
+```
+
+## 8. Round-6 fixes (verification of round-5 changes)
+
+- **ApexImpl.hitCrystal**: `pendingFinish` is now bounded: after 20 refused retries
+  the owed restore is abandoned (clearing `originalSlot/selectedSlot/phase`) so a
+  constantly busy arbiter cannot park the module forever.
+- **AutoMace**: the `mc.options == null` guard moved to the top of `onTick` (before
+  `isPaused()` / `restoreSlotIfReady`) and mirrored in `ownsClick`/`onDisable`.
+- **HudOverlay.applyRegion**: null-checks `CreateRectRgn` results, ignores failed
+  `CombineRgn` merges, and falls back to the empty-region path instead of passing a
+  NULL region to `SetWindowRgn` (which would remove the clip entirely).
+- **Stealth.restoreSlot**: a conflicting restore with the same expected selection
+  but a different target is no longer silently discarded; LIFO ordering then
+  applies the newest request and lets older ones go stale when their expectation
+  no longer matches.
+- **Regression coverage**: `LaunchOptionsChecks` now also covers
+  `removeIf`-before-multi-game-pause (allowMultiple off, newest already attempted,
+  other candidate still eligible).
+
+Final verification after round 6:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r6a.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r6a.log)
+gradlew -p linux/injector regressionCheck                       -> BUILD SUCCESSFUL
+```
+
+## 9. Round-7 fixes (verification of round-6 changes)
+
+- **Stealth.restoreSlot**: a refresh of an already-queued target slot now removes the
+  old entry and appends the new one at the tail, so the LIFO drain applies the
+  newest restore request first (previously an in-place update left it below newer
+  entries and it was dropped as stale).
+- **ApexImpl.hitCrystal**: when `pendingFinish` exhausts its 20 retries, the restore
+  is handed to `Stealth.restoreSlot` (which drains from `beginTick`) and
+  `crystalBase` is cleared, so a long-blocked arbiter neither strands the hotbar nor
+  keeps a stale base.
+- **AutoMace**: the `mc.options == null` branch in `onTick` returns without clearing
+  ownership, and `onDisable` restores regardless of `mc.options`, so an owed hotbar
+  swap is never lost when options are unavailable.
+
+Final verification after round 7:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r7a.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r7a.log)
+```
+
+## 10. Round-8/9/10 audit follow-ups (util, testing bridge, stealth, settings)
+
+### Util and test bridge
+- `AbilityLease.apply` re-snapshots the owner's flight state on a fresh lease, so a
+  second lease cycle never restores values from before the first.
+- `ComboRegressionChecks`: a failing `setup()` is cleaned up (no half-live run), and
+  `finish()` always clears `active`/`running` in a `finally`; `restore()` null-guards
+  the world/player/server and isolates every restore step.
+- `LiveRegressionChecks` finally-block isolates each restore so one failure cannot
+  skip the rest.
+- `TestBridge`: the HTTP executor is retained and shut down in `stop()`; a client
+  task exception surfaces its real cause (unwrapped from `CompletionException`) in
+  the HTTP response instead of "timed out"; `/reset?name=` reports cleared=0 and
+  does not create `ModuleStats` entries for unknown names (`ModuleStats.reset` no
+  longer creates counters).
+
+### Settings
+- Every `fromJson` is type-strict and never throws on malformed JSON: Choice only
+  accepts a known string, Int/Double only a JSON number, Keybind needs numeric
+  `key` / boolean `held`, Bool/String require matching primitives, Color needs a
+  number. Bad values keep the previous setting instead of aborting config load.
+- `IntSetting` clamps via `BigDecimal` so huge numbers saturate at min/max instead
+  of wrapping through `intValue()`.
+- `DoubleSetting` rejects non-finite or inverted bounds in the constructor and
+  falls back to an in-range value for a non-finite default.
+
+### Stealth / render
+- `StealthNative`: a stale or truncated DLL on disk is compared against the bundled
+  resource and re-extracted; the `.part` staging file is always removed; `uninstall()`
+  returns success and keeps `lib`/`attempted` (so overlay calls still reach the
+  hook and `ensureLoaded` cannot re-install) when the native call fails.
+- `ScreenBypass.releaseStealth`: the overlay/target teardown and "native removed"
+  log only run after `uninstall()` actually succeeded; the non-Windows process
+  scan closes its `ProcessHandle` stream (try-with-resources).
+- `StealthInitializer.restoreVisibility`: a stale window exclusion is released at
+  startup too (removed the `!startup` gate); the ScreenBypass ownership guard stays.
+- `PanicHandler`: hold timing uses `System.nanoTime()`; `tick()` verifies the key is
+  still physically down before firing; a release after the hold no longer consumes
+  the GLFW release event (key state cannot stick).
+- `StealthConfig`: `hideClientScreens` defaults to `true` as documented; panic /
+  release keys are range-checked and forced distinct on load and in setters;
+  affinity getters are synchronized.
+- `LogManager`: the shutdown wipe runs under `WRITE_LOCK` with a `stopped` flag that
+  makes `appendLine` a no-op afterwards.
+- `Hud`: parsed layout coordinates are clamped to `>= 0`; `getBounds` returns a copy.
+
+Verification after round 10:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r10a.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r10a.log)
+```
+
+## 11. Round-11 fixes (verification of round-10 changes)
+
+- **Panic release ordering**: `PanicHandler.fireRelease` now calls
+  `ScreenBypass.releaseStealth()` first and only calls `UtilityClient.unload()`
+  when `ScreenBypass.released()` is true. Previously `unload()` ran first and
+  unconditionally shut down `HudOverlay` and set `unloaded=true` (blocking all
+  later key input), so a failed native uninstall could not keep the overlay alive
+  or be retried with the release key.
+- **Panic/release key collision**: `StealthConfig` now picks a fallback release key
+  that can never equal `panicKey` (END -> HOME -> PAGE_DOWN), in both `load()` and
+  `setPanicKey()`.
+- **Native uninstall status**: `SwapHook::Uninstall()` / `RemoveOwnedHooks()` now
+  check `MH_DisableHook` / `MH_RemoveHook` / `MH_Uninitialize` results and return
+  `bool`; `uc_uninstall` returns 0/1. `StealthNative.uninstall()` treats nonzero
+  as failure only when `uc_is_installed()` is still nonzero (so a DLL built before
+  the status-returning export, whose void return is undefined, is still accepted).
+  On failure the native side keeps `g_installed` true and the GL/overlay resources
+  alive for a retry.
+- **`/log` line endings**: `TestBridge.log` splits with `\\R`, so CRLF logs no
+  longer return lines with a trailing `\\r`.
+- **`StealthInitializer.restoreVisibility`**: when `ScreenBypass` owns the current
+  exclusion (`gameExclusionRequested()`), it returns without clearing
+  `affinityActive`/`applied` or logging a release; only a real release path clears
+  state and logs.
+- Note: the native DLL could not be rebuilt here (no MSVC C++ toolset); the C++
+  changes are source-level and the Java side is compatible with the existing
+  prebuilt DLL.
+- **Native retry (round-11 review)**: `RemoveOwnedHooks` now keeps only hooks whose
+  removal actually failed and treats `MH_ERROR_NOT_CREATED` as already removed, so
+  a partial failure can still complete on retry instead of failing forever.
+
+Verification after round 11:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r11a.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r11a.log)
+```
+
+## 12. Round-12 audit follow-ups (movement, player, render, misc modules)
+
+### Render
+- `AntiVanish`: refreshing a live ghost's position keeps the original
+  detection timestamp (`old.goneAtTick()`), so the ghost timeout now expires for
+  players whose entity is still loaded.
+- `IndicatorExtractor`: icons are drawn as one quad per run of same-kind pixels
+  (edge / interior) instead of one quad per pixel (heart 25->15 runs, armor 29->17),
+  and only the nearest 24 entities in range get indicators per frame. The
+  `ActivationChecks` count threshold was updated from >250 to >=150 (same icon,
+  fewer gizmo submissions; the golden absorption color check is unchanged).
+- `BlockESP`: the parsed `Set<Block>` is cached by filter text (no registry parse or
+  unknown-id warnings on every frame); `BlockEspExtractor` short-circuits when the
+  target set is empty (no per-frame Scan rebuild) and uses the cached set.
+- `ArrayListModule`: sorts by rendered pixel width (as documented) instead of
+  character count.
+
+### Movement / player
+- `NoFall`: removed the 0.05 look-ahead slack; the onGround claim is only made when
+  ground lies within the tick's actual vertical travel (`max(step, GROUND_EPSILON)`).
+- `WaterWalk`: the sprint latch resets on every early exit (passenger/flying/no
+  fluid/teleport/overhang); the latch is set only when the module issues the sprint,
+  `sprintOwned` tracks a module-issued sprint and `onDisable` stops it; the overhang
+  guard tests the player's own bounding box at the target height via
+  `Level.noCollision` instead of sampling the fluid cell.
+- `Speed`: tracks the owning player/level; on player or world change the direction
+  and accumulated speed are cleared before any velocity write; `mc.options` guard.
+- `InvManager`: only runs with no screen or the player's `InventoryScreen` open.
+- `AbilityLease.restoreOwned()` added; `Flight` uses it to restore a previous lease
+  through its stored owner before replacing it on an owner change, and in
+  `restoreAbilities`.
+- `AutoJumpReset`: tracks the owning player and resets health/pending jump on
+  respawn/dimension change; `releaseJump` does not clear `keyJump` while the key is
+  physically down (`PhysicalInput.down`, guarded for fixtures without a window).
+- `AutoTotem` / `CartGrabber`: cooldown reset on enable/disable and on player change.
+- `SmartWTap`: `mc.options != null` guard before reading `keyUp` in the restore path.
+- `AutoPearlCatch`: reviewer suggestion to clear `predictions` in `clear()` was
+  rejected: the regression suite explicitly requires a delivered server pearl after
+  a finished catch sequence not to trigger a second charge (FIFO prediction
+  absorption); left as designed and documented in `clear()`.
+- `AutoTotem` rotation guard: no change needed — `Stealth.swapBlocked()` already
+  includes `rotatedThisTick`.
+
+Verification after round 12:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r12d.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r12a.log)
+```
+
+## 13. Round-13 gap audit (remaining render/misc files)
+
+- `StorageEspExtractor`: cache is invalidated on module disable, null world and
+  level change (`reset()` called from `StorageESP` onEnable/onDisable too); scans
+  are incremental (48 chunks/frame) with a 1000-entry cap instead of a synchronous
+  1089-chunk walk on every chunk crossing; entries store the block type and the
+  colour/enabled flag is resolved at draw time so setting changes apply at once.
+- `Fullbright`: `previousGamma == null` (unreadable `OptionInstance.value`) now
+  skips the gamma store write entirely instead of writing gamma() every tick with
+  nothing to restore; a `pushed` flag means one write attempt per enable and drift
+  only triggers on a readable changed value (no per-tick retry loop on an
+  unreadable store or refused write).
+- `Notifications`: fade fraction/alpha clamped to [0,255] and `now` sampled inside
+  the queue lock; a backward wall-clock step can no longer overflow the alpha byte.
+- `Panic`: counts only modules whose disable actually succeeded, and leaves
+  `Notifications` enabled during the pass so the "panic: N off" banner can render.
+- `ESP` / `EspExtractor`: entity filter set cached by filter text; crosshair pick
+  only computed when tracers are on; boxes use the interpolated entity position
+  (matching the tracer endpoint).
+
+Verification after round 13:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r13a.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r13a.log)
+```
+
+## 14. Round-14 fixes (verification of round-12/13 changes)
+
+- **StorageEspExtractor**: results are collected into a `pending` list and swapped
+  into `found` only when the incremental scan completes, so the boxes do not
+  flicker every scan interval; `reset()` clears both lists.
+- **Fullbright**: `previousGamma` is only cleared after a successful restore (an
+  unavailable `mc.options` or a rejected `set` keeps it for the next attempt); the
+  restore value is clamped to the option's 0..1 range before `set()` (an out-of-range
+  legacy raw value would otherwise be rejected, leaving 1.0 behind).
+- **Panic / Notifications**: Panic again disables Notifications with everything
+  else (so the saved config is truly all-off) and pushes its banner through a new
+  `Notifications.pushUrgent` one-shot overlay that renders regardless of module
+  state and uses the same clamped alpha fade.
+- **AutoJumpReset**: `pressJump`'s ground guard is now conditioned on
+  `onlyOnGround`, so `onlyOnGround=false` actually allows airborne presses.
+- **EspExtractor**: the 128-block crosshair pick is resolved lazily on the first
+  drawn tracer (not whenever tracers are enabled with no matching entity).
+- **WaterWalk**: the raised-box occupancy guard uses `noBlockCollision` (block
+  only), so another entity overlapping the raised box no longer cancels the hold.
+- **Source layout**: `BlockEspExtractor.java` and `StorageEspExtractor.java` both
+  declare `package com.baggute.cheatclient.render` but lived under `module/render/`;
+  they were moved to `render/` (root and Linux trees) so sourcepath-based builds
+  and IDE lookups resolve them. Callers already imported `...render.StorageEspExtractor`,
+  so no code changed.
+
+Verification after round 14:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r14b.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r14b.log)
+```

@@ -36,6 +36,8 @@ public final class AutoEat extends Module {
     private int oldSlot = -1;
     private ItemStack ownedUse;
     private int ownedSlot = -1;
+    /** A stop was requested but the phase-gated release could not be sent yet. */
+    private boolean stopping;
 
     public AutoEat() {
         super("AutoEat", "Automatically eats food below the configured hunger level.", Category.AUTOMATION);
@@ -49,24 +51,23 @@ public final class AutoEat extends Module {
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.gameMode == null) {
-            oldSlot = -1;
-            ownedUse = null;
-            ownedSlot = -1;
+            clear();
             return;
         }
-        if (mc.gui.screen() != null || mc.isPaused()) {
-            stop(mc);
-            return;
-        }
-        if (mc.player.getFoodData().getFoodLevel() > hunger.get()) {
+        // A pending stop must finish first, even while a screen is open: the
+        // release is retried every tick until the phase gate lets it through.
+        if (stopping || mc.gui.screen() != null || mc.isPaused()
+                || mc.player.getFoodData().getFoodLevel() > hunger.get()) {
             stop(mc);
             return;
         }
 
-        if (mc.player.isUsingItem() && mc.player.getUseItem() != ownedUse) return;
-        if (mc.player.isUsingItem() && mc.player.getUseItem() == ownedUse) return;
-        if (oldSlot >= 0 && ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
-            oldSlot = -1; ownedUse = null; ownedSlot = -1; return;
+        if (mc.player.isUsingItem()) return;
+        // The player picked another slot while we held ours: the selection the
+        // server last saw is gone, so there is nothing left to put back.
+        if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
+            clear();
+            return;
         }
         int slot = findFoodSlot(mc);
         if (slot < 0) {
@@ -74,10 +75,13 @@ public final class AutoEat extends Module {
             return;
         }
 
-        if (oldSlot < 0) oldSlot = mc.player.getInventory().getSelectedSlot();
         if (mc.player.getInventory().getSelectedSlot() != slot) {
             // One selection, then eat on the next tick with the food actually held.
-            if (com.baggute.cheatclient.util.Stealth.swapSlot(mc, slot)) ownedSlot = slot;
+            int from = mc.player.getInventory().getSelectedSlot();
+            if (com.baggute.cheatclient.util.Stealth.swapSlot(mc, slot)) {
+                if (oldSlot < 0) oldSlot = from;
+                ownedSlot = slot;
+            }
             return;
         }
 
@@ -85,7 +89,7 @@ public final class AutoEat extends Module {
             if (!com.baggute.cheatclient.util.Stealth.canInteract(mc)) return;
             com.baggute.cheatclient.util.Stealth.useItem(mc, InteractionHand.MAIN_HAND);
             com.baggute.cheatclient.util.Stealth.markInteraction();
-            if (mc.player.isUsingItem()) { ownedUse = mc.player.getUseItem(); ownedSlot = slot; }
+            if (mc.player.isUsingItem()) ownedUse = mc.player.getUseItem();
         }
     }
 
@@ -105,24 +109,66 @@ public final class AutoEat extends Module {
         return best;
     }
 
-    /** Puts the previous slot back and drops the eating state. */
+    /**
+     * Releases our use item, then puts the previous slot back exactly once.
+     *
+     * <p>A release or swap the arbiter refuses (screen open, paused, unfocused,
+     * or phase-blocked) is never dropped: ownership is kept and the whole stop
+     * is retried on the next tick until the release has gone out. Only then is
+     * the slot restored; {@link com.baggute.cheatclient.util.Stealth#restoreSlot}
+     * queues its own retry when a swap is blocked.
+     */
     private void stop(Minecraft mc) {
-        if (mc.player != null && mc.gameMode != null && ownedUse != null && mc.player.isUsingItem()
+        if (mc.player == null || mc.gameMode == null) {
+            clear();
+            return;
+        }
+        if (ownedUse != null && mc.player.isUsingItem()
                 && mc.player.getUseItem() == ownedUse) {
-            mc.gameMode.releaseUsingItem(mc.player);
+            if (!com.baggute.cheatclient.util.Stealth.releaseUsingItemOrQueue(mc)) {
+                stopping = true;
+                return;
+            }
         }
-        if (oldSlot >= 0 && mc.player != null
-                && mc.player.getInventory().getSelectedSlot() != oldSlot) {
-            if (ownedSlot < 0 || mc.player.getInventory().getSelectedSlot() == ownedSlot)
-                com.baggute.cheatclient.util.Stealth.restoreSlot(mc, oldSlot);
+        ownedUse = null;
+        // Another item is still in use; swapping now would cancel that use.
+        if (mc.player.isUsingItem()) {
+            stopping = true;
+            return;
         }
+        if (ownedSlot >= 0 && oldSlot >= 0 && ownedSlot != oldSlot
+                && mc.player.getInventory().getSelectedSlot() == ownedSlot) {
+            com.baggute.cheatclient.util.Stealth.restoreSlot(mc, oldSlot);
+        }
+        clear();
+    }
+
+    private void clear() {
         oldSlot = -1;
         ownedUse = null;
         ownedSlot = -1;
+        stopping = false;
+    }
+
+    @Override
+    public void onInputSuspended() {
+        stop(Minecraft.getInstance());
     }
 
     @Override
     protected void onDisable() {
-        stop(Minecraft.getInstance());
+        Minecraft mc = Minecraft.getInstance();
+        stop(mc);
+        // The module stops ticking once disabled. If the release/restore could not go
+        // out on this tick (screen open, paused, arbiter busy), Stealth retries the
+        // release it queued, and the owed slot is queued here in the same way.
+        // Never swap while a foreign item is in use: the swap would cancel that use.
+        // Retain ownership instead so a later stop/enable can restore the slot.
+        boolean foreignUse = mc.player != null && mc.player.isUsingItem() && ownedUse == null;
+        if (mc.player != null && ownedSlot >= 0 && oldSlot >= 0 && ownedSlot != oldSlot
+                && mc.player.getInventory().getSelectedSlot() == ownedSlot && !foreignUse) {
+            com.baggute.cheatclient.util.Stealth.restoreSlot(mc, oldSlot);
+            clear();
+        }
     }
 }

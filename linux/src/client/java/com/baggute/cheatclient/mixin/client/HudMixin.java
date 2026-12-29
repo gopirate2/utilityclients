@@ -44,9 +44,9 @@ public class HudMixin {
         } catch (Throwable failure) {
             // Printed first: a stack trace in the log is the only way to tell a
             // render fault from a registration fault.
-            failure.printStackTrace();
             if (utilityclient$reported) return;
             utilityclient$reported = true;
+            failure.printStackTrace();
             try {
                 com.baggute.cheatclient.stealth.LogManager.log(
                         "ERROR", "HudMixin: client HUD render failed", failure);

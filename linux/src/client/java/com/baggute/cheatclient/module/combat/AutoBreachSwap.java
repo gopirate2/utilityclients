@@ -44,7 +44,7 @@ public final class AutoBreachSwap extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.gameMode == null || mc.level == null) return;
+        if (mc.player == null || mc.gameMode == null || mc.level == null || mc.options == null) return;
         if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
             oldSlot = ownedSlot = -1; pendingSwing = false; restoreTicks = pendingTicks = 0;
         }
@@ -61,12 +61,14 @@ public final class AutoBreachSwap extends Module {
 
         if (pendingSwing) {
             if (mc.gui.screen() != null || mc.isPaused()
-                    || (onlyWhileClicking.get() && !mc.options.keyAttack.isDown()) || ++pendingTicks > 20) {
+                    || (onlyWhileClicking.get() && !mc.options.keyAttack.isDown()) || ++pendingTicks > 60) {
                 pendingSwing = false; restoreTicks = oldSlot >= 0 ? 1 : 0; return;
             }
             LivingEntity target = resolveTarget(mc);
             if (target != null) {
-                if (!Stealth.attackUncharged(mc, target, true)) return;
+                float[] aim = aimAt(mc, target);
+                if (!Stealth.attackDirected(this, mc, target, aim[0], aim[1], true,
+                        Stealth.MIN_ATTACK_STRENGTH)) return;
             }
             // Armed even on a whiff so the hotbar always comes back.
             pendingSwing = false;
@@ -91,7 +93,9 @@ public final class AutoBreachSwap extends Module {
             return;
         }
 
-        Stealth.attackUncharged(mc, target, true);
+        float[] aim = aimAt(mc, target);
+        if (!Stealth.attackDirected(this, mc, target, aim[0], aim[1], true,
+                Stealth.MIN_ATTACK_STRENGTH)) return;
         if (oldSlot >= 0) restoreTicks = 2;
     }
 
@@ -121,8 +125,20 @@ public final class AutoBreachSwap extends Module {
         return -1;
     }
     public boolean ownsClick(Minecraft mc) {
-        return isEnabled() && mc != null && mc.player != null && mc.level != null
-                && (pendingSwing || restoreTicks > 0 || (findBreachMaceSlot(mc) >= 0 && resolveTarget(mc) != null));
+        return isEnabled() && mc != null && mc.player != null && mc.level != null && mc.options != null
+                && mc.gui.screen() == null && !mc.isPaused()
+                && (!onlyWhileClicking.get() || mc.options.keyAttack.isDown())
+                && Stealth.strengthReady(mc.player)
+                && (pendingSwing || (restoreTicks == 0 && findBreachMaceSlot(mc) >= 0 && resolveTarget(mc) != null));
+    }
+
+    /** Yaw/pitch toward the closest point of the target's box, for the staged aim. */
+    private float[] aimAt(Minecraft mc, Entity target) {
+        var point = AimPipeline.closestPoint(target, mc.player.getEyePosition(1.0f), 0);
+        var delta = point.subtract(mc.player.getEyePosition(1.0f));
+        return new float[]{
+                (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90),
+                (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)))};
     }
 
     private boolean hasBreachMace(ItemStack s) {
@@ -146,6 +162,7 @@ public final class AutoBreachSwap extends Module {
     @Override
     protected void onDisable() {
         Minecraft mc = Minecraft.getInstance();
+        Stealth.cancelDirected(mc, this);
         if (oldSlot >= 0) {
             if (mc.player != null && mc.player.getInventory().getSelectedSlot() == ownedSlot) Stealth.restoreSlot(mc, oldSlot);
             oldSlot = -1;

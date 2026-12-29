@@ -51,8 +51,8 @@ public final class ConfigManager {
         return root().resolve("utilityclient").resolve("presets");
     }
 
-    public void save() {
-        writeTo(path);
+    public boolean save() {
+        return writeTo(path);
     }
 
     public void load() {

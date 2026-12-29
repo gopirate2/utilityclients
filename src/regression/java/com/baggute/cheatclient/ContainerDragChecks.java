@@ -57,6 +57,20 @@ public final class ContainerDragChecks {
             require(ContainerMouseHooks.handle(screen, screen.event(0,1,true),0), "right-button pickup starts");
             require(ContainerMouseHooks.handle(screen, screen.event(0,1,true),2), "right release cannot replay vanilla pickup");
             require(screen.actions.equals(List.of("0:1:PICKUP")), "one right-button pickup request");
+            // Right-drag discharge: press picks up, dragging over an eligible slot queues
+            // it, and release sends vanilla's QUICK_CRAFT start/add/end sequence with the
+            // greedy type (1): masks 0|(1<<2)=4, 1|(1<<2)=5, 2|(1<<2)=6, slot index -999
+            // for the headers. Nothing is sent per slot while the button is still held.
+            screen.actions.clear();
+            require(ContainerMouseHooks.handle(screen, screen.event(0,1,true),0), "right-drag press owned");
+            menu.setCarried(new ItemStack(Items.STONE, 16));
+            require(ContainerMouseHooks.handle(screen, screen.event(2,1,true),1), "right drag collects an eligible slot");
+            require(screen.actions.equals(List.of("0:1:PICKUP")), "right drag sends nothing while held");
+            require(ContainerMouseHooks.handle(screen, screen.event(2,1,true),2), "right-drag release consumed");
+            require(screen.actions.equals(List.of("0:1:PICKUP",
+                    "-999:4:QUICK_CRAFT", "2:5:QUICK_CRAFT", "-999:6:QUICK_CRAFT")),
+                    "right-drag release sends QUICK_CRAFT start/add/end with greedy masks");
+            menu.setCarried(ItemStack.EMPTY);
             ((BoolSetting)tweaks.getSettings().stream().filter(s->s.getName().equals("leftDrag")).findFirst().orElseThrow()).set(false);
             require(!ContainerMouseHooks.handle(screen, screen.event(0,0,true),0), "disabled button stays vanilla");
             require(!ContainerMouseHooks.handle(screen, screen.event(0,0,true),2), "unowned release stays vanilla");

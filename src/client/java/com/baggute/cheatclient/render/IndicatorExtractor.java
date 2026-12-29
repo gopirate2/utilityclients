@@ -29,11 +29,20 @@ public final class IndicatorExtractor {
         // distanceToSqr() is squared, so the limit has to be squared as well.
         double maxRangeSq = maxRangeSq(h, a);
 
+        // Bounded: only the nearest few entities get indicators, so a crowd of mobs
+        // cannot submit tens of thousands of gizmo rects in a single frame.
+        java.util.List<LivingEntity> candidates = new java.util.ArrayList<>();
         for (var e : mc.level.entitiesForRendering()) {
             if (!(e instanceof LivingEntity le) || e == mc.player) continue;
-            double distSq = e.distanceToSqr(cam);
-            if (distSq > maxRangeSq) continue;
-
+            if (le.distanceToSqr(cam) > maxRangeSq) continue;
+            candidates.add(le);
+        }
+        if (candidates.size() > MAX_ENTITIES_PER_FRAME) {
+            candidates.sort(java.util.Comparator.comparingDouble(e -> e.distanceToSqr(cam)));
+            candidates = candidates.subList(0, MAX_ENTITIES_PER_FRAME);
+        }
+        for (LivingEntity le : candidates) {
+            double distSq = le.distanceToSqr(cam);
             Vec3 position = le.getPosition(partialTick);
             double y = position.y + le.getBbHeight() + 0.15;
 
@@ -44,10 +53,12 @@ public final class IndicatorExtractor {
 
             if (a != null && a.isEnabled() && (!a.playersOnly.get() || le instanceof Player) && distSq <= a.getRange() * a.getRange()) {
                 icons(new Vec3(position.x, y + .2, position.z), state.cameraRenderState.orientation,
-                        le.getArmorValue(), 20, 0, a.getScale(), a.getColor(), ARMOR);
+                        le.getArmorValue(), 20, 0, a.getScale(), a.getColor(), ARMOR_RUNS);
             }
         }
     }
+
+    private static final int MAX_ENTITIES_PER_FRAME = 24;
 
     private static double maxRangeSq(HealthIndicators h, ArmorIndicators a) {
         double range = 0;
@@ -59,12 +70,43 @@ public final class IndicatorExtractor {
     // Minecraft-style pixel heart silhouette, empty border plus full/half colored interiors.
     private static final String[] HEART = {".##.##.", "#######", "#######", ".#####.", "..###..", "...#..."};
     private static final String[] ARMOR = {"##...##", "#######", ".#####.", ".#####.", ".#####.", ".#####."};
+    private record Run(int py, int x0, int x1, boolean edge) {}
+    private static final Run[] HEART_RUNS = runs(HEART);
+    private static final Run[] ARMOR_RUNS = runs(ARMOR);
+
+    /** Splits each row into runs of same-kind pixels (edge or interior). */
+    private static Run[] runs(String[] shape) {
+        java.util.List<Run> out = new java.util.ArrayList<>();
+        for (int py = 0; py < shape.length; py++) {
+            String row = shape[py];
+            int px = 0;
+            while (px < row.length()) {
+                if (row.charAt(px) == '.') { px++; continue; }
+                boolean edge = isEdge(shape, py, px);
+                int start = px;
+                while (px + 1 < row.length() && row.charAt(px + 1) != '.'
+                        && isEdge(shape, py, px + 1) == edge) px++;
+                out.add(new Run(py, start, px, edge));
+                px++;
+            }
+        }
+        return out.toArray(new Run[0]);
+    }
+
+    private static boolean isEdge(String[] shape, int py, int px) {
+        return py == 0 || py == shape.length - 1 || px == 0 || px == 6
+                || (px > 0 && shape[py].charAt(px - 1) == '.')
+                || (px < 6 && shape[py].charAt(px + 1) == '.')
+                || (py > 0 && shape[py - 1].charAt(px) == '.')
+                || (py + 1 < shape.length && shape[py + 1].charAt(px) == '.');
+    }
+
     public static void hearts(Vec3 origin, org.joml.Quaternionf orientation, float health, float maximum,
                               float absorption, double scale, int color) {
-        icons(origin, orientation, health, maximum, absorption, scale, color, HEART);
+        icons(origin, orientation, health, maximum, absorption, scale, color, HEART_RUNS);
     }
     private static void icons(Vec3 origin, org.joml.Quaternionf orientation, float health, float maximum,
-                              float absorption, double scale, int color, String[] shape) {
+                              float absorption, double scale, int color, Run[] runs) {
         if (!Float.isFinite(health) || !Float.isFinite(maximum) || !Float.isFinite(absorption)
                 || !Double.isFinite(scale) || scale <= 0) return;
         int normal = Math.max(1, Math.min(100, (int) Math.ceil(maximum / 2)));
@@ -81,17 +123,22 @@ public final class IndicatorExtractor {
             int fill = remaining >= 2 ? 2 : remaining > 0 ? 1 : 0;
             int tint = index < normal ? color : 0xFFFFCC32;
             double left = (column * 8 - (rowCount * 8 - 1) / 2.0) * pixel;
-            for (int py = 0; py < shape.length; py++) for (int px = 0; px < shape[py].length(); px++) {
-                if (shape[py].charAt(px) == '.') continue;
-                boolean edge = py == 0 || py == shape.length - 1 || px == 0 || px == 6
-                        || (px > 0 && shape[py].charAt(px - 1) == '.')
-                        || (px < 6 && shape[py].charAt(px + 1) == '.')
-                        || (py > 0 && shape[py - 1].charAt(px) == '.')
-                        || (py + 1 < shape.length && shape[py + 1].charAt(px) == '.');
-                int pixelColor = edge ? 0xEE171717 : (fill == 2 || (fill == 1 && px <= 3)) ? tint : 0xBB542929;
-                Vec3 corner = origin.add(r.scale(left + px * pixel)).add(u.scale((-row * 8 - py) * pixel));
-                Gizmos.rect(corner, corner.add(r.scale(pixel)), corner.add(r.scale(pixel)).add(u.scale(-pixel)),
-                        corner.add(u.scale(-pixel)), GizmoStyle.fill(pixelColor)).setAlwaysOnTop();
+            // One quad per run of same-kind pixels in a row instead of one per pixel:
+            // identical icon, far fewer gizmo submissions and Vec3 temporaries.
+            for (Run run : runs) {
+                int from = run.x0(), to = run.x1();
+                while (from <= to) {
+                    int end = to;
+                    if (fill == 1 && !run.edge() && from <= 3 && to > 3) end = 3; // half heart: left half tinted
+                    int pixelColor = run.edge() ? 0xEE171717 : (fill == 2 || (fill == 1 && from <= 3)) ? tint : 0xBB542929;
+                    double yOff = (-row * 8 - run.py()) * pixel;
+                    Vec3 a = origin.add(r.scale(left + from * pixel)).add(u.scale(yOff));
+                    Vec3 b = a.add(r.scale((end - from + 1) * pixel));
+                    Vec3 c = b.add(u.scale(-pixel));
+                    Vec3 d = a.add(u.scale(-pixel));
+                    Gizmos.rect(a, b, c, d, GizmoStyle.fill(pixelColor)).setAlwaysOnTop();
+                    from = end + 1;
+                }
             }
         }
     }

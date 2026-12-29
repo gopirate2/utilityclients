@@ -30,6 +30,13 @@ public final class LaunchOptionsChecks {
             JvmScanner.Target first = new JvmScanner.Target("10", "Minecraft", "net.fabricmc.loader.impl.launch.knot.KnotClient", value.gameDirectory);
             JvmScanner.Target second = new JvmScanner.Target("11", "Minecraft", "net.minecraft.client.main.Main", value.gameDirectory);
             require(first.isAutoInjectable() && second.isAutoInjectable(), "explicit client entrypoints accepted");
+            JvmScanner.Target wrapper = new JvmScanner.Target("12", "helper", "java -cp helper.jar org.prismlauncher.entrypoint.Helper --gameDir /x");
+            require(!wrapper.isAutoInjectable(), "bare launcher-entry substring without a client marker is not auto-injectable");
+            JvmScanner.Target prismGame = new JvmScanner.Target("13", "Minecraft", "java org.prismlauncher.entrypoint.Main net.minecraft.client.main.Main --gameDir /inst/minecraft");
+            require(prismGame.isAutoInjectable(), "Prism entrypoint wrapping the real client main is accepted");
+            JvmScanner.Target devClient = new JvmScanner.Target("14", "Minecraft", "java -Dfabric.dli.env=client -Dfabric.dli.main=net.fabricmc.loader.impl.launch.knot.KnotClient net.fabricmc.devlaunchinjector.Main --gameDir /dev");
+            JvmScanner.Target devOther = new JvmScanner.Target("15", "tool", "java net.fabricmc.devlaunchinjector.Main --gameDir /dev");
+            require(devClient.isAutoInjectable() && !devOther.isAutoInjectable(), "dev launcher needs its client environment marker");
             AutoInjectController.Candidate one = new AutoInjectController.Candidate(first, new AutoInjectController.Identity("10", 1000));
             AutoInjectController.Candidate two = new AutoInjectController.Candidate(second, new AutoInjectController.Identity("11", 2000));
             AutoInjectController controller = new AutoInjectController();
@@ -38,6 +45,12 @@ public final class LaunchOptionsChecks {
             require(!controller.poll(List.of(one), value, 5999).ready() && controller.poll(List.of(one), value, 6000).ready(), "configured startup deadline respected");
             require(!controller.poll(List.of(one, two), value, 20000).ready(), "ambiguous games pause by default");
             value.allowMultiple = true; require(controller.poll(List.of(one, two), value, 20000).candidate().identity().equals(two.identity()), "explicit newest policy chooses newest process");
+            controller.started(two); controller.completed(two, false);
+            require(controller.poll(List.of(one, two), value, 20000).candidate().identity().equals(one.identity()),
+                    "a failed newest attempt does not hide another eligible game");
+            value.allowMultiple = false;
+            require(controller.poll(List.of(one, two), value, 20000).candidate().identity().equals(one.identity()),
+                    "an already-attempted newest game does not trigger the multi-game pause for the other one");
             value.allowMultiple = false; controller.started(one); controller.completed(one, false);
             require(!controller.poll(List.of(one), value, 20000).ready(), "failed attachment is not repeatedly retried");
             AutoInjectController.Candidate reused = new AutoInjectController.Candidate(first, new AutoInjectController.Identity("10", 12000));

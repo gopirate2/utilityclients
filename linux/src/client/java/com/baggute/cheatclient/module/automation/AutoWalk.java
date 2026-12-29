@@ -137,7 +137,7 @@ public final class AutoWalk extends Module {
         sprintHeld = true;
         lastSprintAttempt = tickCounter;
         mc.options.keySprint.setDown(true);
-        if (!player.isSprinting()) player.setSprinting(true);
+        if (!player.isSprinting()) com.baggute.cheatclient.util.Stealth.setSprinting(mc, true);
     }
 
     /** Presses jump for exactly one tick; the release happens on the next tick. */

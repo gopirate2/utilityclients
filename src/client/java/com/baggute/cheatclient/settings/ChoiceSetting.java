@@ -26,5 +26,11 @@ public final class ChoiceSetting extends Setting {
     @Override public Object getValue() { return value; }
     @Override public void setValue(Object candidate) { if (candidate instanceof String text) set(text); }
     @Override public JsonElement toJson() { return new JsonPrimitive(value); }
-    @Override public void fromJson(JsonElement candidate) { set(candidate.getAsString()); }
+    @Override public void fromJson(JsonElement candidate) {
+        // Malformed or stale values (renamed choice, null, object/array) keep the
+        // current value instead of aborting the whole config load.
+        if (candidate == null || !candidate.isJsonPrimitive() || !candidate.getAsJsonPrimitive().isString()) return;
+        String text = candidate.getAsString();
+        if (accepts(text)) value = text;
+    }
 }

@@ -57,6 +57,8 @@ public class AutoCrystal extends Module {
     private int cooldown = 0;
     private int stageTicks = 0;
     private BlockPos basePos = null;
+    private int originalSlot = -1;
+    private int ownedSlot = -1;
 
     private enum Stage { IDLE, BASE, CRYSTAL, BOOM }
 
@@ -79,6 +81,11 @@ public class AutoCrystal extends Module {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
         if (mc.gui.screen() != null || mc.isPaused()) return;
+        if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
+            // Manual scroll hands the selection back to the player.
+            originalSlot = -1;
+            ownedSlot = -1;
+        }
 
         if (cooldown > 0) cooldown--;
 
@@ -87,7 +94,7 @@ public class AutoCrystal extends Module {
             return;
         }
 
-        if (++stageTicks > STAGE_TIMEOUT) { reset(); return; }
+        if (++stageTicks > STAGE_TIMEOUT) { reset(mc); return; }
 
         switch (stage) {
             case BASE -> tickBase(mc);
@@ -99,58 +106,81 @@ public class AutoCrystal extends Module {
 
     /** Places the obsidian the crystal will stand on. */
     private void tickBase(Minecraft mc) {
-        if (basePos == null) { reset(); return; }
+        if (onlyWhileClicking.get() && !mc.options.keyAttack.isDown()) { reset(mc); return; }
+        if (basePos == null) { reset(mc); return; }
 
         // Strict: the cell must still be empty and the ground under it still solid, or
         // the use packet goes to a cell the server refuses and the stage lies about it.
-        if (!mc.level.getBlockState(basePos).canBeReplaced()) { reset(); return; }
-        if (!Placement.supportIsSolid(mc, basePos)) { reset(); return; }
-        if (!Placement.has(mc, ITEM_OBSIDIAN)) { reset(); return; }
+        if (!mc.level.getBlockState(basePos).canBeReplaced()) { reset(mc); return; }
+        if (!Placement.supportIsSolid(mc, basePos)) { reset(mc); return; }
+        if (!Placement.has(mc, ITEM_OBSIDIAN)) { reset(mc); return; }
 
-        Placement.Result result = Placement.useOn(mc, ITEM_OBSIDIAN, basePos.below());
+        Placement.Result result = place(mc, ITEM_OBSIDIAN, basePos.below());
         if (result == Placement.Result.WAITING) return;
-        if (result != Placement.Result.USED) { reset(); return; }
+        if (result != Placement.Result.USED) { reset(mc); return; }
 
         // The block has to exist before the crystal stage can click it.
-        if (!mc.level.getBlockState(basePos).is(Blocks.OBSIDIAN)) { reset(); return; }
+        if (!mc.level.getBlockState(basePos).is(Blocks.OBSIDIAN)) { reset(mc); return; }
         advance(Stage.CRYSTAL);
     }
 
     /** Spawns the crystal on the obsidian. */
     private void tickCrystal(Minecraft mc) {
-        if (basePos == null) { reset(); return; }
+        if (onlyWhileClicking.get() && !mc.options.keyAttack.isDown()) { reset(mc); return; }
+        if (basePos == null) { reset(mc); return; }
 
         // Strict: EndCrystalItem refuses anything that is not obsidian or bedrock, and
         // it refuses a volume that already holds an entity. Both are checked here so a
         // failed cycle does not keep clicking for forty ticks.
-        if (!mc.level.getBlockState(basePos).is(Blocks.OBSIDIAN)) { reset(); return; }
-        if (!mc.level.getBlockState(basePos.above()).canBeReplaced()) { reset(); return; }
-        if (!Placement.has(mc, ITEM_CRYSTAL)) { reset(); return; }
+        if (!mc.level.getBlockState(basePos).is(Blocks.OBSIDIAN)) { reset(mc); return; }
+        if (!mc.level.getBlockState(basePos.above()).canBeReplaced()) { reset(mc); return; }
+        if (!Placement.has(mc, ITEM_CRYSTAL)) { reset(mc); return; }
 
-        Placement.Result result = Placement.useOn(mc, ITEM_CRYSTAL, basePos);
+        Placement.Result result = place(mc, ITEM_CRYSTAL, basePos);
         if (result == Placement.Result.WAITING) return;
-        if (result != Placement.Result.USED) { reset(); return; }
+        if (result != Placement.Result.USED) { reset(mc); return; }
 
         cooldown = placeDelay.get();
-        if (!detonate.get()) { reset(); return; }
+        if (!detonate.get()) { reset(mc); return; }
         advance(Stage.BOOM);
     }
 
     /** Detonates: the crystal entity is attacked, which is the vanilla trigger. */
     private void tickBoom(Minecraft mc) {
+        if (onlyWhileClicking.get() && !mc.options.keyAttack.isDown()) { reset(mc); return; }
         Entity crystal = findCrystal(mc);
         if (crystal == null) {
             // The entity only exists after the server's add-entity packet. Wait for it,
             // but not forever: a placement the server refused never produces one.
-            if (stageTicks > SPAWN_TIMEOUT) reset();
+            if (stageTicks > SPAWN_TIMEOUT) reset(mc);
             return;
         }
         // Eye-to-box against the arbiter's limit: the same measure the server resolves.
-        if (!Stealth.inEntityReach(mc.player, crystal)) { reset(); return; }
+        if (!Stealth.inEntityReach(mc.player, crystal)) { reset(mc); return; }
 
-        if (!Stealth.attack(mc, crystal)) return;
-        reset();
+        // Stage the crystal aim server-side: vanilla resolves an attack against the
+        // player's current view, and the player was looking at the base, not the
+        // crystal that popped above it. attackDirected rotates first (camera untouched)
+        // and hits on a later tick.
+        Vec3 aim = AimPipeline.closestPoint(crystal, mc.player.getEyePosition(1.0f), 0);
+        Vec3 delta = aim.subtract(mc.player.getEyePosition(1.0f));
+        float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90);
+        float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
+        if (!Stealth.attackDirected(this, mc, crystal, yaw, pitch, true, Stealth.MIN_ATTACK_STRENGTH)) return;
+        reset(mc);
         cooldown = placeDelay.get();
+    }
+
+    /** Placement picks the item slot through the arbiter; track what it changed. */
+    private Placement.Result place(Minecraft mc, String item, BlockPos support) {
+        int before = mc.player.getInventory().getSelectedSlot();
+        Placement.Result result = Placement.useOn(mc, item, support);
+        int after = mc.player.getInventory().getSelectedSlot();
+        if (after != before) {
+            if (originalSlot < 0) originalSlot = before;
+            ownedSlot = after;
+        }
+        return result;
     }
 
     /** Runs from IDLE: picks the base spot and starts the cycle. */
@@ -172,6 +202,8 @@ public class AutoCrystal extends Module {
         BlockPos base = Placement.findCrystalBase(mc, target.blockPosition(), 2.0);
         if (base == null) return;
 
+        originalSlot = -1;
+        ownedSlot = -1;
         basePos = base;
         advance(Stage.BASE);
     }
@@ -206,7 +238,15 @@ public class AutoCrystal extends Module {
         com.baggute.cheatclient.module.misc.Debug.stage("AutoCrystal", next.name());
     }
 
-    private void reset() {
+    private void reset(Minecraft mc) {
+        if (mc != null) Stealth.cancelDirected(mc, this);
+        if (mc != null && mc.player != null && originalSlot >= 0 && ownedSlot >= 0
+                && mc.player.getInventory().getSelectedSlot() == ownedSlot
+                && ownedSlot != originalSlot) {
+            Stealth.restoreSlot(mc, originalSlot);
+        }
+        originalSlot = -1;
+        ownedSlot = -1;
         stage = Stage.IDLE;
         stageTicks = 0;
         basePos = null;
@@ -214,8 +254,8 @@ public class AutoCrystal extends Module {
     }
 
     @Override
-    protected void onEnable() { reset(); cooldown = 0; }
+    protected void onEnable() { reset(Minecraft.getInstance()); cooldown = 0; }
 
     @Override
-    protected void onDisable() { reset(); cooldown = 0; }
+    protected void onDisable() { reset(Minecraft.getInstance()); cooldown = 0; }
 }

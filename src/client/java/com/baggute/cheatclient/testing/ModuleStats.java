@@ -100,7 +100,9 @@ public final class ModuleStats {
      * that ticked once during config load would otherwise look alive forever.
      */
     public static void reset(String module) {
-        Counters counters = of(module);
+        // Never create an entry just to zero it: the bridge accepts arbitrary names.
+        Counters counters = STATS.get(module);
+        if (counters == null) return;
         counters.ticks.set(0L);
         counters.renders.set(0L);
         counters.errors.set(0L);

@@ -51,6 +51,8 @@ public final class RuntimePatchChecks implements Opcodes {
         ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS); woven.accept(writer);
         require(RuntimePatcher.rewrite(entity, writer.toByteArray()) == null, "startup hooks never duplicated");
         clickFrames();
+        useFrames();
+        perCallbackHooks();
         itemUseFrames();
         checkGameSites();
         System.out.println("PASS: runtime JVM branch/return verification, idempotence, startup deduplication and actual game hook sites");
@@ -58,7 +60,7 @@ public final class RuntimePatchChecks implements Opcodes {
 
     private static void checkGameSites() throws Exception {
         Map<String, List<String>> targets = Map.ofEntries(
-                Map.entry("net/minecraft/client/Minecraft",List.of("startAttack","continueAttack","tick")),
+                Map.entry("net/minecraft/client/Minecraft",List.of("startAttack","continueAttack","startUseItem","tick")),
                 Map.entry("net/minecraft/world/entity/player/Player",List.of("entityInteractionRange")),
                 Map.entry("net/minecraft/world/entity/Entity", List.of("lerpMotion", "turn")),
                 Map.entry("net/minecraft/world/entity/LivingEntity", List.of("knockback", "maxUpStep")),
@@ -175,14 +177,67 @@ public final class RuntimePatchChecks implements Opcodes {
         require(hooksType.getField("token").get(null)==user&&hooksType.getField("releaseEnds").getInt(null)==1,"bow release token survives wide locals and restores on ordinary return");
         releaseMethod.invoke(instance,new Object[]{null});require(hooksType.getField("releaseEnds").getInt(null)==2,"bow release restores on early return");
     }
+    private static void useFrames() throws Exception {
+        Loader loader = new Loader(); Class<?> hooks = loader.define(HOOKS, hooks());
+        String name = "net/minecraft/client/Minecraft";
+        Class<?> type = loader.define(name, RuntimePatcher.rewrite(name, fixture(name, "startUseItem", "()V")));
+        Object instance = type.getConstructor().newInstance();
+        type.getMethod("startUseItem").invoke(instance);
+        require(type.getField("calls").getInt(instance) == 1, "unblocked use body runs");
+        hooks.getField("blocked").setBoolean(null, true);
+        type.getMethod("startUseItem").invoke(instance);
+        require(type.getField("calls").getInt(instance) == 1, "blocked use returns with a valid branch frame");
+    }
+    private static void perCallbackHooks() throws Exception {
+        // A method already carrying an older callback (blockAttack) must still
+        // receive a callback added later (afterAttack); the old whole-method skip
+        // silently dropped the newer one on re-injection.
+        ClassWriter out = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+        String name = "net/minecraft/client/multiplayer/MultiPlayerGameMode";
+        out.visit(V17, ACC_PUBLIC, name, null, "java/lang/Object", null); constructor(out);
+        MethodVisitor attack = out.visitMethod(ACC_PUBLIC, "attack",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;)V", null, null);
+        attack.visitCode(); attack.visitVarInsn(ALOAD, 1); attack.visitVarInsn(ALOAD, 2);
+        attack.visitMethodInsn(INVOKESTATIC, HOOKS, "blockAttack", "(Ljava/lang/Object;Ljava/lang/Object;)Z", false);
+        attack.visitInsn(POP); attack.visitInsn(RETURN); attack.visitMaxs(0, 0); attack.visitEnd(); out.visitEnd();
+        byte[] patched = RuntimePatcher.rewrite(name, out.toByteArray());
+        require(patched != null, "an existing older hook does not suppress a newer callback");
+        ClassNode node = new ClassNode(); new ClassReader(patched).accept(node, 0);
+        MethodNode method = node.methods.stream().filter(m -> m.name.equals("attack")).findFirst().orElseThrow();
+        long after = java.util.stream.StreamSupport.stream(method.instructions.spliterator(), false)
+                .filter(i -> i instanceof MethodInsnNode c && c.owner.equals(HOOKS) && c.name.equals("afterAttack")).count();
+        require(after == 1, "missing afterAttack callback added beside the existing blockAttack");
+        require(RuntimePatcher.rewrite(name, patched) == null, "per-callback patch is idempotent");
+
+        // Guard-shaped existing blockAttack (IFEQ body; RETURN; body:) must not get
+        // afterAttack on its early return; only the real body return gets it.
+        ClassWriter guardedOut = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+        guardedOut.visit(V17, ACC_PUBLIC, name, null, "java/lang/Object", null); constructor(guardedOut);
+        MethodVisitor guardedAttack = guardedOut.visitMethod(ACC_PUBLIC, "attack",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;)V", null, null);
+        guardedAttack.visitCode(); guardedAttack.visitVarInsn(ALOAD, 1); guardedAttack.visitVarInsn(ALOAD, 2);
+        guardedAttack.visitMethodInsn(INVOKESTATIC, HOOKS, "blockAttack", "(Ljava/lang/Object;Ljava/lang/Object;)Z", false);
+        Label guardBody = new Label(); guardedAttack.visitJumpInsn(IFEQ, guardBody);
+        guardedAttack.visitInsn(RETURN); guardedAttack.visitLabel(guardBody); guardedAttack.visitInsn(RETURN);
+        guardedAttack.visitMaxs(0, 0); guardedAttack.visitEnd(); guardedOut.visitEnd();
+        byte[] guarded = RuntimePatcher.rewrite(name, guardedOut.toByteArray());
+        require(guarded != null, "guarded attack receives afterAttack");
+        ClassNode guardedNode = new ClassNode(); new ClassReader(guarded).accept(guardedNode, 0);
+        MethodNode guardedMethod = guardedNode.methods.stream().filter(m -> m.name.equals("attack")).findFirst().orElseThrow();
+        long guardedAfter = java.util.stream.StreamSupport.stream(guardedMethod.instructions.spliterator(), false)
+                .filter(i -> i instanceof MethodInsnNode c && c.owner.equals(HOOKS) && c.name.equals("afterAttack")).count();
+        require(guardedAfter == 1, "afterAttack only on the real return, not the blockAttack guard return");
+    }
     private static byte[] hooks() {
         ClassWriter out = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
         out.visit(V17, ACC_PUBLIC, HOOKS, null, "java/lang/Object", null);
         out.visitField(ACC_PUBLIC | ACC_STATIC, "blocked", "Z", null, null).visitEnd();
         out.visitField(ACC_PUBLIC | ACC_STATIC, "calls", "I", null, null).visitEnd(); constructor(out);
-        for (var entry : Map.of("turn", "(Ljava/lang/Object;DD)Z", "scroll", "(D)Z", "hideHand", "()Z", "blockClick", "(Ljava/lang/Object;)Z").entrySet()) {
+        for (var entry : Map.of("turn", "(Ljava/lang/Object;DD)Z", "scroll", "(D)Z", "hideHand", "()Z", "blockClick", "(Ljava/lang/Object;)Z", "blockUse", "(Ljava/lang/Object;)Z", "blockAttack", "(Ljava/lang/Object;Ljava/lang/Object;)Z", "afterAttack", "(Ljava/lang/Object;Ljava/lang/Object;)V").entrySet()) {
             var body = out.visitMethod(ACC_PUBLIC | ACC_STATIC, entry.getKey(), entry.getValue(), null, null); body.visitCode();
-            body.visitFieldInsn(GETSTATIC, HOOKS, "blocked", "Z"); body.visitInsn(IRETURN); body.visitMaxs(0, 0); body.visitEnd();
+            if (entry.getValue().endsWith(")V")) body.visitInsn(RETURN);
+            else { body.visitFieldInsn(GETSTATIC, HOOKS, "blocked", "Z"); body.visitInsn(IRETURN); }
+            body.visitMaxs(0, 0); body.visitEnd();
         }
         var freeze = out.visitMethod(ACC_PUBLIC | ACC_STATIC, "freezeInput", "(Ljava/lang/Object;)V", null, null); freeze.visitCode();
         freeze.visitFieldInsn(GETSTATIC, HOOKS, "calls", "I"); freeze.visitInsn(ICONST_1); freeze.visitInsn(IADD);

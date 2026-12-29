@@ -66,7 +66,9 @@ public class ArrayListModule extends Module {
             if (!m.isEnabled() || m == this) continue;
             out.add(lower ? m.getName().toLowerCase() : m.getName());
         }
-        out.sort(Comparator.comparingInt(String::length).reversed());
+        // Order by rendered pixel width, which is the staircase invariant the class
+        // documents (character count is not monotonic with proportional font width).
+        out.sort(Comparator.comparingInt((String name) -> mc == null ? name.length() : mc.font.width(name)).reversed());
         return out;
     }
 

@@ -40,7 +40,7 @@ public final class BucketActions {
                 ClipContext.Block.OUTLINE, pickup ? ClipContext.Fluid.SOURCE_ONLY : ClipContext.Fluid.NONE, mc.player));
         if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(clicked)
                 || !Stealth.inBlockReach(mc.player, clicked)
-                || eye.distanceTo(hit.getLocation()) > Stealth.blockReachLimit(mc.player) + 0.5) return false;
+                || eye.distanceTo(hit.getLocation()) > Stealth.blockReachLimit(mc.player)) return false;
         if (!pickup && !clicked.relative(hit.getDirection()).equals(fluidCell)) return false;
         float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90);
         float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));

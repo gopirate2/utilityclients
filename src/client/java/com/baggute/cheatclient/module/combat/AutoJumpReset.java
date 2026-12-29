@@ -29,6 +29,7 @@ public class AutoJumpReset extends Module {
     private int holdRemainingTicks = 0;
     private boolean syntheticJump;
     private boolean processedBeforeTick;
+    private net.minecraft.client.player.LocalPlayer owner;
 
     public AutoJumpReset() {
         super("AutoJumpReset", "Jumps on the tick you get hit to cancel knockback.", Category.COMBAT);
@@ -60,7 +61,17 @@ public class AutoJumpReset extends Module {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) {
             releaseJump(mc);
+            owner = null;
             lastHealth = -1.0;
+            pendingJumpTicks = 0;
+            return;
+        }
+        if (owner != mc.player) {
+            // Respawn/dimension change: do not treat the new player's health as damage
+            // or carry a pending jump across.
+            releaseJump(mc);
+            owner = mc.player;
+            lastHealth = mc.player.getHealth() + mc.player.getAbsorptionAmount();
             pendingJumpTicks = 0;
             return;
         }
@@ -102,20 +113,31 @@ public class AutoJumpReset extends Module {
 
     private boolean hasKnockback(Minecraft mc) {
         Vec3 velocity = mc.player.getDeltaMovement();
-        return Math.hypot(velocity.x, velocity.z) > 0.05;
+        return velocity.lengthSqr() > 0.0025 || Math.hypot(velocity.x, velocity.z) > 0.05
+                || velocity.y > 0.08;
     }
 
     private void pressJump(Minecraft mc) {
         // Never fight the human: if the key is already down, vanilla jumps anyway.
-        if (mc.options == null || mc.options.keyJump.isDown() || !mc.player.onGround()
+        if (mc.options == null || mc.options.keyJump.isDown()
+                || (onlyOnGround.get() && !mc.player.onGround())
                 || mc.player.isInWater() || mc.player.onClimbable() || mc.player.isPassenger()) return;
-        mc.player.jumpFromGround();
+        // Hold the real jump key for holdTicks so the input pass does the jump,
+        // matching what a player's press produces.
+        mc.options.keyJump.setDown(true);
         syntheticJump = true;
         holdRemainingTicks = Math.max(1, holdTicks.get());
         UtilityClient.LOGGER.debug("[AutoJumpReset] jump reset fired");
     }
 
     private void releaseJump(Minecraft mc) {
+        // Only undo our own synthetic hold; a real held jump key must survive.
+        if (syntheticJump && mc != null && mc.options != null) {
+            boolean physicallyDown = false;
+            try { physicallyDown = com.baggute.cheatclient.util.PhysicalInput.down(mc, mc.options.keyJump); }
+            catch (Throwable unreadable) { /* no window/handle: treat as not held */ }
+            if (!physicallyDown) mc.options.keyJump.setDown(false);
+        }
         syntheticJump = false;
         holdRemainingTicks = 0;
     }
@@ -123,6 +145,7 @@ public class AutoJumpReset extends Module {
     @Override
     protected void onEnable() {
         processedBeforeTick = false;
+        owner = null;
         lastHealth = -1.0;
         pendingJumpTicks = 0;
         holdRemainingTicks = 0;
@@ -134,6 +157,7 @@ public class AutoJumpReset extends Module {
     protected void onDisable() {
         processedBeforeTick = false;
         releaseJump(Minecraft.getInstance());
+        owner = null;
         pendingJumpTicks = 0;
         lastHealth = -1.0;
         UtilityClient.LOGGER.info("[AutoJumpReset] disabled");

@@ -114,11 +114,41 @@ public final class ShareCode {
         if (manager == null || payload == null) return false;
         try {
             JsonObject friends = payload.getAsJsonObject("friends");
+            JsonObject modules = payload.getAsJsonObject("modules");
             FriendsManager.validateJson(friends);
-            if (!manager.applySnapshot(payload.getAsJsonObject("modules"))) return false;
-            if (friends != null) { FriendsManager.fromJson(friends); FriendsManager.save(); }
-            manager.save();
-            return true;
+            if (!manager.validateSnapshot(modules)) return false;
+            // Snapshot BEFORE applying: a failure while applying friends must
+            // restore the configuration that was active before this import.
+            JsonObject previousModules = manager.snapshot();
+            JsonObject previousFriends = FriendsManager.toJson();
+            if (!manager.applySnapshot(modules)) return false;
+            try {
+                if (friends != null) {
+                    FriendsManager.fromJson(friends);
+                    if (!FriendsManager.save())
+                        throw new IllegalStateException("friends.json could not be written");
+                }
+                if (!manager.save())
+                    throw new IllegalStateException("configuration could not be written");
+                return true;
+            } catch (RuntimeException failure) {
+                // Keep both halves of the profile together: a failure after the
+                // modules were applied must not leave a half-applied import, in memory
+                // or on disk: re-save both restored halves so a restart sees them too.
+                try {
+                    if (!manager.applySnapshot(previousModules) || !manager.save())
+                        failure.addSuppressed(new IllegalStateException("previous configuration could not be restored on disk"));
+                }
+                catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+                try {
+                    FriendsManager.fromJson(previousFriends);
+                    if (!FriendsManager.save())
+                        failure.addSuppressed(new IllegalStateException("previous friends could not be restored on disk"));
+                }
+                catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+                UtilityClient.LOGGER.error("[Share] reviewed import failed; restored the previous state", failure);
+                return false;
+            }
         } catch (RuntimeException invalid) {
             UtilityClient.LOGGER.error("[Share] reviewed import failed", invalid);
             return false;

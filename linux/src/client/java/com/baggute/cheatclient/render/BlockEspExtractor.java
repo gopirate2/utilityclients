@@ -38,7 +38,8 @@ public final class BlockEspExtractor {
         }
         int radius = (int) mod.getRadius(), capacity = mod.getMaxShown();
         BlockPos center = mc.player.blockPosition();
-        Set<Block> targets = Set.copyOf(mod.getBlockSet());
+        Set<Block> targets = mod.getBlockSet();
+        if (targets.isEmpty()) { scan = null; level = mc.level; player = mc.player; return; }
         long now = System.nanoTime();
         boolean changed = scan == null || level != mc.level || player != mc.player
                 || scan.radius != radius || scan.capacity != capacity || !scan.targets.equals(targets)

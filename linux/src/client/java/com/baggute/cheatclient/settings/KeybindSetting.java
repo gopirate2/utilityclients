@@ -61,12 +61,14 @@ public final class KeybindSetting extends Setting {
     @Override
     public void fromJson(JsonElement element) {
         if (element == null) return;
-        if (element.isJsonPrimitive()) {
+        if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()) {
             setKey(element.getAsInt());
         } else if (element.isJsonObject()) {
             JsonObject object = element.getAsJsonObject();
-            if (object.has("key")) setKey(object.get("key").getAsInt());
-            if (object.has("held")) setHeld(object.get("held").getAsBoolean());
+            JsonElement key = object.get("key");
+            if (key != null && key.isJsonPrimitive() && key.getAsJsonPrimitive().isNumber()) setKey(key.getAsInt());
+            JsonElement held = object.get("held");
+            if (held != null && held.isJsonPrimitive() && held.getAsJsonPrimitive().isBoolean()) setHeld(held.getAsBoolean());
         }
     }
 }

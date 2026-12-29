@@ -42,6 +42,7 @@ public final class AutoBucket extends Module {
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gameMode == null) { oldSlot = -1; return; }
+        if (mc.gui.screen() != null || mc.isPaused()) return;
         if (oldSlot >= 0 && (owner != mc.player
                 || mc.player.getInventory().getSelectedSlot() != ownedSlot)) {
             oldSlot = ownedSlot = -1; owner = null;
@@ -81,13 +82,19 @@ public final class AutoBucket extends Module {
         var eye = mc.player.getEyePosition();
         var point = net.minecraft.world.phys.Vec3.atCenterOf(water);
         var delta = point.subtract(eye);
-        var picked = mc.level.clip(new net.minecraft.world.level.ClipContext(eye,
-                point.add(delta.normalize().scale(0.5)), net.minecraft.world.level.ClipContext.Block.OUTLINE,
-                net.minecraft.world.level.ClipContext.Fluid.SOURCE_ONLY, mc.player));
-        if (!picked.getBlockPos().equals(water)) return;
         float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0);
         float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
-        // Buckets implement use(), not useOn(); the fluid pick must include sources.
+        // A bucket pickup is a use() packet that carries its own view angles.
+        // Occluded candidates are rejected in findOpponentWater before aiming;
+        // rotate via the arbiter first and use once aimed.
+        if (com.baggute.cheatclient.util.Stealth.rotatedThisTick()
+                || com.baggute.cheatclient.util.Stealth.swappedThisTick()) return;
+        float yawError = Math.abs(net.minecraft.util.Mth.wrapDegrees(yaw - mc.player.getYRot()));
+        float pitchError = Math.abs(pitch - mc.player.getXRot());
+        if (yawError > 2.5f || pitchError > 2.5f) {
+            com.baggute.cheatclient.module.combat.AimPipeline.steer(mc, yaw, pitch, 19.0f, 2.0f, 0.0f);
+            return;
+        }
         var result = com.baggute.cheatclient.util.Stealth.useItemDirected(mc, InteractionHand.MAIN_HAND, yaw, pitch);
         if (result != null && result.consumesAction()) cooldown = delay.get();
     }
@@ -110,11 +117,22 @@ public final class AutoBucket extends Module {
                             || !mc.level.getFluidState(pos).isSource()) continue;
                     if (pos.distSqr(mc.player.blockPosition()) <= 4.0) continue;
                     if (!mc.player.isWithinBlockInteractionRange(pos, 0.5)) continue;
+                    // Skip a source behind a wall instead of aiming at it and
+                    // retrying forever: the server clips the same eye ray.
+                    if (!rayReaches(mc, pos)) continue;
                     return pos;
                 }
             }
         }
         return null;
+    }
+
+    /** True when the eye ray reaches this source cell before any solid block. */
+    private boolean rayReaches(Minecraft mc, BlockPos pos) {
+        var hit = mc.level.clip(new net.minecraft.world.level.ClipContext(mc.player.getEyePosition(),
+                Vec3.atCenterOf(pos), net.minecraft.world.level.ClipContext.Block.OUTLINE,
+                net.minecraft.world.level.ClipContext.Fluid.SOURCE_ONLY, mc.player));
+        return hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK && hit.getBlockPos().equals(pos);
     }
 
     private int findEmptyBucket(Minecraft mc) {

@@ -76,6 +76,8 @@ public final class AutoInstacart extends Module {
     private BlockPos railPos;
     private BlockPos supportPos;
     private int cycleTicks;
+    /** True when this cycle changed the hotbar selection; only then is a restore owed. */
+    private boolean swappedByUs;
 
     public AutoInstacart() {
         super("AutoInstacart",
@@ -104,7 +106,10 @@ public final class AutoInstacart extends Module {
 
         owner = mc.player;
         if (stage != IDLE && mc.player.getInventory().getSelectedSlot() != selectedSlot) {
-            abort(mc, "selected slot changed mid-cycle"); return;
+            // With autoSwap off the player changes the held slot manually to
+            // feed each stage; accept it and re-anchor to the new slot.
+            if (!autoSwap.get()) selectedSlot = mc.player.getInventory().getSelectedSlot();
+            else { abort(mc, "selected slot changed mid-cycle"); return; }
         }
 
         if (stage == IDLE) {
@@ -130,10 +135,17 @@ public final class AutoInstacart extends Module {
             if (autoSwap.get()) {
                 if (!com.baggute.cheatclient.util.Stealth.swapSlot(mc, railSlot)) return;
                 selectedSlot = mc.player.getInventory().getSelectedSlot();
-            }
-            if (!select(mc, railSlot, ITEM_RAIL)) {
-                abort(mc, "no rail in the selected slot after the swap");
-                return;
+                swappedByUs = true;
+                if (!ModuleUtils.matches(mc.player.getMainHandItem(), ITEM_RAIL)) {
+                    abort(mc, "no rail in the selected slot after the swap");
+                    return;
+                }
+            } else {
+                // autoSwap off: the player feeds the stage by scrolling to the item.
+                // Wait for that instead of aborting on the first tick.
+                if (!ModuleUtils.matches(mc.player.getMainHandItem(), ITEM_RAIL)) return;
+                railSlot = mc.player.getInventory().getSelectedSlot();
+                selectedSlot = railSlot;
             }
             stage = PLACE_RAIL;
             return;
@@ -177,10 +189,15 @@ public final class AutoInstacart extends Module {
             if (autoSwap.get()) {
                 if (!com.baggute.cheatclient.util.Stealth.swapSlot(mc, cartSlot)) return;
                 selectedSlot = mc.player.getInventory().getSelectedSlot();
-            }
-            if (!select(mc, cartSlot, ITEM_CART)) {
-                abort(mc, "no minecart in the selected slot after the swap");
-                return;
+                swappedByUs = true;
+                if (!ModuleUtils.matches(mc.player.getMainHandItem(), ITEM_CART)) {
+                    abort(mc, "no minecart in the selected slot after the swap");
+                    return;
+                }
+            } else {
+                if (!ModuleUtils.matches(mc.player.getMainHandItem(), ITEM_CART)) return;
+                cartSlot = mc.player.getInventory().getSelectedSlot();
+                selectedSlot = cartSlot;
             }
             stage = PLACE_CART;
             return;
@@ -249,6 +266,7 @@ public final class AutoInstacart extends Module {
         supportPos = supportPos.immutable();
         cycleTicks = 0;
         railPos = null;
+        swappedByUs = false;
         stage = SWAP_RAIL;
         return true;
     }
@@ -309,13 +327,14 @@ public final class AutoInstacart extends Module {
     private boolean select(Minecraft mc, int slot, String name) {
         if (slot < 0 || slot >= 9) return false;
         if (autoSwap.get()) ModuleUtils.select(mc, slot);
+        else if (mc.player.getInventory().getSelectedSlot() != slot) return false;
         return ModuleUtils.matches(mc.player.getMainHandItem(), name);
     }
 
     // ---- state and lifecycle ----
 
     private void reset(Minecraft mc) {
-        if (oldSlot >= 0 && mc.player == owner && owner != null
+        if (swappedByUs && oldSlot >= 0 && mc.player == owner && owner != null
                 && mc.player.getInventory().getSelectedSlot() == selectedSlot) {
             com.baggute.cheatclient.util.Stealth.restoreSlot(mc, oldSlot);
         }
@@ -328,6 +347,7 @@ public final class AutoInstacart extends Module {
         railSlot = -1;
         cartSlot = -1;
         railPos = null;
+        swappedByUs = false;
     }
 
     /** Ends the cycle with a reason the player can read, then resets. */

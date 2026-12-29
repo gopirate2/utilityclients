@@ -45,7 +45,7 @@ public class HitSelect extends Module {
         if (!mc.options.keyAttack.isDown()) return;
         if (mc.gui.screen() != null || mc.isPaused()) return;
 
-        if (mc.player.getAttackStrengthScale(0.95f) < minCharge.get()) return;
+        if (Stealth.charge(mc.player) < Math.max(Stealth.MIN_ATTACK_STRENGTH, minCharge.get())) return;
 
         LivingEntity target = pickTarget(mc);
         if (target == null) {
@@ -65,23 +65,36 @@ public class HitSelect extends Module {
      * this the module only added a second, better-timed hit on top of the spray.
      */
     public static boolean shouldBlock(Minecraft mc) {
-        if (UtilityClient.moduleManager == null || mc.player == null) return false;
+        net.minecraft.world.entity.Entity target = mc != null
+                && mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit
+                ? hit.getEntity() : null;
+        return shouldBlock(mc, target);
+    }
+
+    /**
+     * Withhold only when the entity being attacked is the crosshair entity this
+     * module is waiting to swing at. An attack aimed at a different entity (for
+     * example staged by KillAura/AutoMace) must not be refused because the
+     * crosshair happens to sit on something else.
+     */
+    public static boolean shouldBlock(Minecraft mc, net.minecraft.world.entity.Entity target) {
+        if (UtilityClient.moduleManager == null || mc.player == null || target == null) return false;
         Module module = UtilityClient.moduleManager.getByName("HitSelect");
         if (!(module instanceof HitSelect select) || !select.isEnabled()) return false;
-        return mc.player.getAttackStrengthScale(0.95f) < select.minCharge.get();
+        // Only withhold clicks aimed at an entity; never cancel vanilla mining.
+        if (!(mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit)
+                || hit.getEntity() != target) return false;
+        return Stealth.charge(mc.player) < Math.max(Stealth.MIN_ATTACK_STRENGTH, select.minCharge.get());
     }
 
     private LivingEntity pickTarget(Minecraft mc) {
-        double best = range.get() * range.get();
-        LivingEntity found = null;
-        for (var entity : mc.level.entitiesForRendering()) {
-            if (com.baggute.cheatclient.friends.FriendsManager.isFriend(entity)) continue;
-            if (!(entity instanceof LivingEntity living) || living == mc.player) continue;
-            if (playersOnly.get() && !(living instanceof Player)) continue;
-            if (living.isDeadOrDying() || living.getHealth() <= 0) continue;
-            double d = living.distanceToSqr(mc.player);
-            if (d < best) { best = d; found = living; }
-        }
-        return found;
+        if (!(mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit)
+                || !(hit.getEntity() instanceof LivingEntity living)) return null;
+        if (living == mc.player || living.isDeadOrDying() || living.getHealth() <= 0) return null;
+        if (playersOnly.get() && !(living instanceof Player)) return null;
+        if (com.baggute.cheatclient.friends.FriendsManager.isFriend(living)) return null;
+        if (!Stealth.validTarget(mc.player, living)) return null;
+        if (living.distanceToSqr(mc.player) > range.get() * range.get()) return null;
+        return living;
     }
 }

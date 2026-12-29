@@ -173,13 +173,29 @@ final class ModLoader {
                     .filter(entry -> entry.getName().endsWith(".jar"))
                     .toList();
 
+            // Content-addressed cache: repeated attachments reuse the same extracted
+            // jar instead of leaving a new uc-nested-*.jar behind every time.
+            Path cache = Path.of(System.getProperty("java.io.tmpdir"), "utilityclient-nested");
+            Files.createDirectories(cache);
             for (JarEntry entry : nested) {
-                Path temp = Files.createTempFile("uc-nested-", ".jar");
+                Path cached;
                 try (InputStream in = file.getInputStream(entry)) {
-                    Files.copy(in, temp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    byte[] bytes = in.readAllBytes();
+                    String digest = java.util.HexFormat.of().formatHex(
+                            java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+                    cached = cache.resolve(digest + ".jar");
+                    if (!Files.isRegularFile(cached) || !matchesDigest(cached, digest)) {
+                        Path staging = Files.createTempFile(cache, ".nested-", ".tmp");
+                        try {
+                            Files.write(staging, bytes);
+                            // A cached file whose bytes do not match its digest name is
+                            // corrupted or substituted: replace it instead of trusting it.
+                            Files.move(staging, cached, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        } finally { Files.deleteIfExists(staging); }
+                    }
                 }
-                classPath.add(temp);
-                if (!appendNested(classPath, temp.toFile())) return false;
+                classPath.add(cached);
+                if (!appendNested(classPath, cached.toFile())) return false;
             }
             if (!nested.isEmpty()) {
                 Relay.log("mod", "added " + nested.size() + " nested jar(s)");
@@ -189,6 +205,14 @@ final class ModLoader {
             Relay.log("mod", "nested jars failed: " + unwrap(failure));
             return false;
         }
+    }
+
+    private static boolean matchesDigest(Path file, String digest) {
+        try {
+            byte[] content = Files.readAllBytes(file);
+            return digest.equals(java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(content)));
+        } catch (Exception unreadable) { return false; }
     }
 
     // ---- mixins ----
@@ -281,10 +305,17 @@ final class ModLoader {
     static <T> T onClientThread(Class<?> minecraft, java.util.concurrent.Callable<T> callback) throws Exception {
         Object client = minecraft.getMethod("getInstance").invoke(null);
         if (client == null) throw new IllegalStateException("Minecraft instance is not ready");
-        var task = new java.util.concurrent.FutureTask<T>(callback);
+        // A cancelled FutureTask stays runnable in the executor queue; without this
+        // guard a timed-out initializer would still run later and mutate the client
+        // after the agent already reported failure.
+        var expired = new java.util.concurrent.atomic.AtomicBoolean();
+        var task = new java.util.concurrent.FutureTask<T>(() -> {
+            if (expired.get()) throw new java.util.concurrent.CancellationException("client initializer timed out before it could run");
+            return callback.call();
+        });
         minecraft.getMethod("execute", Runnable.class).invoke(client, task);
         try { return task.get(30, java.util.concurrent.TimeUnit.SECONDS); }
-        catch (java.util.concurrent.TimeoutException failure) { task.cancel(false); throw failure; }
+        catch (java.util.concurrent.TimeoutException failure) { expired.set(true); task.cancel(false); throw failure; }
     }
 
     private static List<String> classNames(File jar) {

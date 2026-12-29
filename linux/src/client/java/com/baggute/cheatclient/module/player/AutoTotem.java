@@ -9,12 +9,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.Items;
 public final class AutoTotem extends Module {
  private final BoolSetting replaceHeld=new BoolSetting("replaceHeld","Replace a non-totem offhand",true); private int cooldown;
+ private net.minecraft.client.player.LocalPlayer owner;
  private final IntSetting refillTicks=new IntSetting("refillTicks","Ticks between offhand refill attempts",2,1,40);
  private final BoolSetting inventoryFirst=new BoolSetting("inventoryFirst","Use main-inventory totems before hotbar totems",false);
  public AutoTotem(){super("AutoTotem","Moves an inventory totem into the offhand slot.",Category.PLAYER);addSetting(replaceHeld);addSetting(refillTicks);addSetting(inventoryFirst);}
  public void onTick(){
   Minecraft mc=Minecraft.getInstance();
   if(mc.player==null||mc.gameMode==null)return;
+  if(owner!=mc.player){owner=mc.player;cooldown=0;}
   if(cooldown>0){cooldown--;return;}
   // Never click a menu the player is using, and never fight a stack on the cursor.
   if(mc.gui.screen()!=null||mc.isPaused())return;
@@ -36,4 +38,6 @@ public final class AutoTotem extends Module {
    return;
   }
  }
+ @Override protected void onEnable(){cooldown=0;}
+ @Override protected void onDisable(){cooldown=0;owner=null;}
 }

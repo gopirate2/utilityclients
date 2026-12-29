@@ -83,6 +83,8 @@ public final class TestBridge {
     private static final AtomicBoolean STARTED = new AtomicBoolean();
 
     private static volatile HttpServer server;
+    /** Retained so stop() can shut down the pool HttpServer.stop does not own. */
+    private static volatile java.util.concurrent.ExecutorService executor;
     private static volatile int port = -1;
 
     private TestBridge() {}
@@ -111,11 +113,12 @@ public final class TestBridge {
             // once, so more threads only add contention on the client thread. Four
             // rather than two so a single stalled handler cannot occupy the whole
             // server while a health check is in flight.
-            created.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
+            executor = java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
                 Thread thread = new Thread(runnable, "uc-test-bridge");
                 thread.setDaemon(true);
                 return thread;
-            }));
+            });
+            created.setExecutor(executor);
             created.start();
 
             server = created;
@@ -140,6 +143,9 @@ public final class TestBridge {
             server = null;
             port = -1;
         }
+        java.util.concurrent.ExecutorService pool = executor;
+        executor = null;
+        if (pool != null) pool.shutdownNow();
         STARTED.set(false);
     }
 
@@ -187,8 +193,12 @@ public final class TestBridge {
                 default -> write(exchange, failure("unknown path: " + path));
             }
         } catch (Throwable failure) {
+            Throwable shown = failure;
+            while (shown instanceof java.util.concurrent.CompletionException && shown.getCause() != null) {
+                shown = shown.getCause();
+            }
             try {
-                write(exchange, failure("bridge error: " + describe(failure)));
+                write(exchange, failure("bridge error: " + describe(shown)));
             } catch (Throwable ignored) {
                 // The exchange is already gone; there is nowhere left to report to.
             }
@@ -631,9 +641,12 @@ public final class TestBridge {
             data.addProperty("cleared", cleared);
             return ok(data);
         }
+        boolean known = ModuleStats.all().containsKey(name)
+                || (com.baggute.cheatclient.UtilityClient.moduleManager != null
+                    && com.baggute.cheatclient.UtilityClient.moduleManager.getByName(name) != null);
         ModuleStats.reset(name);
         Debug.clear(name);
-        data.addProperty("cleared", 1);
+        data.addProperty("cleared", known ? 1 : 0);
         data.addProperty("name", name);
         return ok(data);
     }
@@ -679,7 +692,7 @@ public final class TestBridge {
                 int firstBreak = sample.indexOf('\n');
                 sample = firstBreak < 0 ? "" : sample.substring(firstBreak + 1);
             }
-            String[] all = sample.split("\n");
+            String[] all = sample.split("\\R");
             JsonArray tail = new JsonArray();
             for (int i = Math.max(0, all.length - lines); i < all.length; i++) tail.add(all[i]);
             data.add("lines", tail);
@@ -712,6 +725,13 @@ public final class TestBridge {
         });
         try {
             return future.get(CLIENT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.ExecutionException failure) {
+            cancelled.set(true);
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            com.baggute.cheatclient.UtilityClient.LOGGER.warn("[TestBridge] client task failed", cause);
+            // Surface the real failure (e.g. an AssertionError from the regression
+            // checks) instead of collapsing it into the generic timeout answer.
+            throw new java.util.concurrent.CompletionException(cause);
         } catch (Throwable failure) {
             cancelled.set(true);
             future.cancel(false);

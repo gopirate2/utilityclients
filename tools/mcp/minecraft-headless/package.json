@@ -1,0 +1,15 @@
+{
+  "name": "minecraft-headless",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server and description-driven audit runner for the UtilityClient dev instance.",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "server": "node server.mjs",
+    "audit": "node audit.mjs --launch",
+    "audit:attach": "node audit.mjs --port 7845"
+  }
+}

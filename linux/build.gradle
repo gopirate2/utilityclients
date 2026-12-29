@@ -106,7 +106,9 @@ jar {
 // What a friend downloads: both jars and the two installers, in one archive, no
 // token and no source. The installers unpack into the same hidden folder the
 // client reads, so nothing has to be configured by hand.
-ext.utilityClientInjectorDir = file('../injector/build.gradle').isFile() ? file('../injector') : file('injector')
+// The Linux bundle always uses its own injector tree (linux/injector), never the
+// Windows copy that exists next to it in a full checkout.
+ext.utilityClientInjectorDir = file('injector')
 
 tasks.register('buildInjector', GradleBuild) {
     dir = utilityClientInjectorDir

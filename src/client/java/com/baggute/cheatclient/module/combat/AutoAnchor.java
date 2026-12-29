@@ -54,6 +54,9 @@ public class AutoAnchor extends Module {
     private int cooldown = 0;
     private int stageTicks = 0;
     private BlockPos anchorPos = null;
+    private Player owner = null;
+    private int ownerSlot = -1;
+    private int ownedSlot = -1;
 
     private enum Stage { IDLE, PLACE, CHARGE, BOOM }
 
@@ -76,6 +79,13 @@ public class AutoAnchor extends Module {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
         if (mc.gui.screen() != null || mc.isPaused()) return;
+
+        if (owner != null && (mc.player != owner
+                || (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot))) {
+            reset();
+            cooldown = placeDelay.get();
+            return;
+        }
 
         if (cooldown > 0) cooldown--;
 
@@ -104,14 +114,19 @@ public class AutoAnchor extends Module {
         if (!mc.level.getBlockState(anchorPos).canBeReplaced()) { reset(); return; }
         if (!Placement.supportIsSolid(mc, anchorPos)) { reset(); return; }
         if (!Placement.has(mc, ITEM_ANCHOR)) { reset(); return; }
+        if (!holdItem(mc, ITEM_ANCHOR)) return;
 
         Placement.Result result = Placement.useOn(mc, ITEM_ANCHOR, anchorPos.below());
         if (result == Placement.Result.WAITING) return;
         if (result != Placement.Result.USED) { reset(); return; }
 
         if (!isAnchor(mc, anchorPos)) { reset(); return; }
-        advance(charge.get() ? Stage.CHARGE : Stage.IDLE);
-        if (!charge.get()) cooldown = placeDelay.get();
+        if (charge.get()) {
+            advance(Stage.CHARGE);
+        } else {
+            reset();
+            cooldown = placeDelay.get();
+        }
     }
 
     /** Charges the anchor with glowstone. */
@@ -119,18 +134,19 @@ public class AutoAnchor extends Module {
         if (anchorPos == null) { reset(); return; }
         if (!isAnchor(mc, anchorPos)) { reset(); return; }
         if (chargeLevel(mc, anchorPos) >= RespawnAnchorBlock.MAX_CHARGES) {
-            advance(explode.get() ? Stage.BOOM : Stage.IDLE);
+            if (explode.get()) advance(Stage.BOOM);
+            else { reset(); cooldown = placeDelay.get(); }
             return;
         }
         if (!Placement.has(mc, ITEM_GLOWSTONE)) { reset(); return; }
+        if (!holdItem(mc, ITEM_GLOWSTONE)) return;
         // Charging uses the anchor itself, including anchors with a ceiling.
         Placement.Result result = Placement.useOn(mc, ITEM_GLOWSTONE, anchorPos);
         if (result == Placement.Result.WAITING) return;
         if (result != Placement.Result.USED) { reset(); return; }
-
-        if (chargeLevel(mc, anchorPos) < 1) { reset(); return; }
-        cooldown = placeDelay.get();
-        advance(explode.get() ? Stage.BOOM : Stage.IDLE);
+        // The charge count changes in the block update the server sends back; read it
+        // on a later tick rather than assuming a same-tick client state change.
+        // Keep charging until the anchor is full, then detonate.
     }
 
     /** Detonates the charged anchor by using it. */
@@ -146,7 +162,7 @@ public class AutoAnchor extends Module {
         if (ModuleUtils.matches(mc.player.getMainHandItem(), ITEM_GLOWSTONE)) {
             int slot = nonGlowstoneSlot(mc);
             if (slot < 0) { reset(); return; }
-            ModuleUtils.select(mc, slot);
+            selectOwned(mc, slot);
             return;
         }
 
@@ -219,6 +235,25 @@ public class AutoAnchor extends Module {
         return -1;
     }
 
+    /** Keep the item in hand and spend a tick on the carried-item packet when needed. */
+    private boolean holdItem(Minecraft mc, String itemName) {
+        if (ModuleUtils.matches(mc.player.getMainHandItem(), itemName)) return true;
+        int slot = ModuleUtils.findHotbarItem(mc, itemName);
+        if (slot >= 0) selectOwned(mc, slot);
+        return false;
+    }
+
+    private void selectOwned(Minecraft mc, int slot) {
+        int current = mc.player.getInventory().getSelectedSlot();
+        if (current == slot) return;
+        if (!com.baggute.cheatclient.util.Stealth.swapSlot(mc, slot)) return;
+        if (owner == null) {
+            owner = mc.player;
+            ownerSlot = current;
+        }
+        ownedSlot = slot;
+    }
+
     private void advance(Stage next) {
         stage = next;
         stageTicks = 0;
@@ -226,6 +261,15 @@ public class AutoAnchor extends Module {
     }
 
     private void reset() {
+        Minecraft mc = Minecraft.getInstance();
+        if (ownerSlot >= 0 && ownedSlot >= 0 && ownerSlot != ownedSlot
+                && owner == mc.player && mc.player != null
+                && mc.player.getInventory().getSelectedSlot() == ownedSlot) {
+            com.baggute.cheatclient.util.Stealth.restoreSlot(mc, ownerSlot);
+        }
+        ownerSlot = -1;
+        ownedSlot = -1;
+        owner = null;
         stage = Stage.IDLE;
         stageTicks = 0;
         anchorPos = null;
@@ -237,4 +281,7 @@ public class AutoAnchor extends Module {
 
     @Override
     protected void onDisable() { reset(); cooldown = 0; }
+
+    @Override
+    public void onInputSuspended() { reset(); }
 }

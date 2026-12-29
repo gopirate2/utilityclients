@@ -1,0 +1,7 @@
+# Launch and run logs are per-machine artifacts: they carry absolute paths, a PID
+# and the whole Gradle boot. The report directory is the deliverable and is kept.
+last-client.log
+last-audit.log
+audit-run.log
+probe-client.log
+node_modules/

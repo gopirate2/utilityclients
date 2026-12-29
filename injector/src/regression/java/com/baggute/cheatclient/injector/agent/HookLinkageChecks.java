@@ -48,7 +48,7 @@ public final class HookLinkageChecks implements Opcodes {
                     Map.entry("stepHeight", "(FLjava/lang/Object;)F"), Map.entry("lightmapOption", "(Ljava/lang/Object;)Ljava/lang/Object;"),
                     Map.entry("turn", "(Ljava/lang/Object;DD)Z"), Map.entry("hideHand", "()Z"),
                     Map.entry("cameraFov","(F)F"),
-                    Map.entry("scroll", "(D)Z"), Map.entry("blockAttack", "(Ljava/lang/Object;Ljava/lang/Object;)Z"), Map.entry("blockClick", "(Ljava/lang/Object;)Z"), Map.entry("entityRange", "(DLjava/lang/Object;)D"), Map.entry("beforeTick", "(Ljava/lang/Object;)V"), Map.entry("afterAttack", "(Ljava/lang/Object;Ljava/lang/Object;)V"), Map.entry("beginBowRelease", "(Ljava/lang/Object;)Ljava/lang/Object;"), Map.entry("endBowRelease", "(Ljava/lang/Object;Ljava/lang/Object;)V")),
+                    Map.entry("scroll", "(D)Z"), Map.entry("blockAttack", "(Ljava/lang/Object;Ljava/lang/Object;)Z"), Map.entry("blockClick", "(Ljava/lang/Object;)Z"), Map.entry("blockUse", "(Ljava/lang/Object;)Z"), Map.entry("entityRange", "(DLjava/lang/Object;)D"), Map.entry("beforeTick", "(Ljava/lang/Object;)V"), Map.entry("afterAttack", "(Ljava/lang/Object;Ljava/lang/Object;)V"), Map.entry("beginBowRelease", "(Ljava/lang/Object;)Ljava/lang/Object;"), Map.entry("endBowRelease", "(Ljava/lang/Object;Ljava/lang/Object;)V")),
             "ContainerMouseHooks", Map.of("handle", "(Ljava/lang/Object;Ljava/lang/Object;I)Z"));
 
     private HookLinkageChecks() {}
@@ -442,13 +442,37 @@ public final class HookLinkageChecks implements Opcodes {
     private static void checkPackagedContract() throws Exception {
         Path project = Path.of("..").toAbsolutePath().normalize();
         String staged = System.getProperty("uc.regression.clientJar");
-        List<Path> jars = staged == null ? List.of(project.resolve("build/libs/cheatclient-1.0.0.jar"), project.resolve("linux/build/libs/cheatclient-1.0.0.jar")) : List.of(Path.of(staged));
+        List<Path> jars;
+        if (staged != null) jars = List.of(Path.of(staged));
+        else {
+            // Track the current version instead of a hardcoded stale artifact name.
+            String version = "1.0.0";
+            try {
+                for (String line : Files.readAllLines(project.resolve("gradle.properties"))) {
+                    line = line.trim();
+                    if (line.startsWith("version=")) version = line.substring("version=".length()).trim();
+                }
+            } catch (java.io.IOException ignored) { }
+            jars = List.of(project.resolve("build/libs/cheatclient-" + version + ".jar"),
+                    project.resolve("linux/build/libs/cheatclient-" + version + ".jar"));
+        }
+        long newestSource = 0L;
+        try (var files = Files.walk(project.resolve("src/client/java"))) {
+            newestSource = files.filter(p -> p.toString().endsWith(".java"))
+                    .mapToLong(p -> p.toFile().lastModified()).max().orElse(0L);
+        } catch (java.io.IOException ignored) { }
         for (Path jar : jars) {
             if (!Files.isRegularFile(jar)) continue;
+            // A prebuilt jar older than the current helper sources is a stale local
+            // artifact, not a published contract; the build regenerates it.
+            if (staged == null && jar.toFile().lastModified() < newestSource) continue;
             try (java.util.jar.JarFile archive = new java.util.jar.JarFile(jar.toFile())) {
                 for (var helper : METHODS.entrySet()) {
                     ClassNode node = new ClassNode();
-                    try (var input = archive.getInputStream(archive.getJarEntry(ROOT + helper.getKey() + ".class"))) {
+                    var entry = archive.getJarEntry(ROOT + helper.getKey() + ".class");
+                    if (entry == null) throw new AssertionError("published client " + jar.getFileName()
+                            + " is missing helper " + helper.getKey() + "; rebuild the client jar");
+                    try (var input = archive.getInputStream(entry)) {
                         new ClassReader(input).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
                     }
                     for (var method : helper.getValue().entrySet()) require(node.methods.stream().anyMatch(m ->

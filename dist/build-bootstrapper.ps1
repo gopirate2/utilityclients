@@ -57,7 +57,19 @@ try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $payload = Join-Path $out 'Payload.zip'
         $pendingPayload = Join-Path $out ('Payload-' + [guid]::NewGuid().ToString('N') + '.zip')
-        [IO.Compression.ZipFile]::CreateFromDirectory($work, $pendingPayload, [IO.Compression.CompressionLevel]::Optimal, $false)
+        # Entries are written by hand, sorted, with '/' separators. CreateFromDirectory
+        # on .NET Framework stores '\' in the archive, which the installer, the Linux
+        # extractor and every non-Windows unzip read as one long filename. Sorted order
+        # keeps a rebuild of identical bytes at an identical digest, so it reuses the
+        # published release instead of creating a duplicate.
+        $archive = [IO.Compression.ZipFile]::Open($pendingPayload, 'Create')
+        try {
+            $root = [IO.Path]::GetFullPath($work).TrimEnd('\') + '\'
+            foreach ($file in Get-ChildItem -LiteralPath $work -Recurse -File | Sort-Object FullName) {
+                $name = ([IO.Path]::GetFullPath($file.FullName)).Substring($root.Length).Replace('\', '/')
+                $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $name, [IO.Compression.CompressionLevel]::Optimal)
+            }
+        } finally { $archive.Dispose() }
         Move-Item -LiteralPath $pendingPayload -Destination $payload -Force
         $hashFile = Join-Path $out 'Payload.sha256'
         (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -LiteralPath $hashFile -Encoding ASCII

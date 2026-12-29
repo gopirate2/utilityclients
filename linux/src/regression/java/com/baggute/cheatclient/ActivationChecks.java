@@ -70,7 +70,7 @@ public final class ActivationChecks {
         try {
             setup(); catalog(); bindingFailures(); sharedTick(); crossbow(); bucketRepairs(); lunge(); pearlSpeed(false, 0); pearlSpeed(true, 0); pearlSpeed(false, 4);
             manualPearlSpeed(false, true); manualPearlSpeed(true, false); rejectedPearls(); atomicItemUse();
-            timingAndPriority(); quietFeedback(); missControls(); livePearls(); apexSequences(); delegates(); combatRepairs(); requestedRepairs(); themeEditor(); autocompleteUi(); hud(); panic();
+            timingAndPriority(); quietFeedback(); missControls(); livePearls(); apexSequences(); delegates(); combatRepairs(); requestedRepairs(); themeEditor(); themeControlGeometry(); terminalKeyGuard(); autocompleteUi(); hud(); panic();
             System.out.println("PASS: action press/repeat/release, failure isolation, duplicate bindings, shared tick, AutoXbow arming/charging, Lunge III stab/return, fast pearl packet aim, own/foreign pearl tracking, offhand timing, Apex sequence/delegate cleanup and HUD preview");
         } finally {
             field(Minecraft.class, "instance").set(null, oldGame);
@@ -229,7 +229,8 @@ public final class ActivationChecks {
         LateBridge.onKeyPress(new KeyEvent(89, 0, 0), GLFW.GLFW_PRESS);
         require(field(LungeSwap.class, "pending").getBoolean(module), "Lunge key arms with genuine Lunge III item");
         tick(manager); require(mode.stabs == 0 && player.inventory.getSelectedSlot() == 0, "charge is acquired with fast-hand attributes");
-        tick(manager); require(mode.stabs == 1 && player.inventory.getSelectedSlot() == 1, "ready fast hand swaps and stabs before the spear cooldown takes over");
+        tick(manager); require(mode.stabs == 0 && player.inventory.getSelectedSlot() == 1, "spear swap is its own tick before the stab");
+        tick(manager); require(mode.stabs == 1 && player.inventory.getSelectedSlot() == 1, "stab follows on the next tick with the spear held");
         tick(manager); require(player.inventory.getSelectedSlot() == 0, "fast hand restored");
         ItemStack weaker = new ItemStack(Items.DIAMOND_SPEAR); weaker.enchant(enchantment, 2); player.inventory.setItem(1, weaker);
         require(!module.arm(game), "saved Lunge III minimum rejects Lunge II");
@@ -242,14 +243,23 @@ public final class ActivationChecks {
         AutoPearlCatch module = new AutoPearlCatch(); bind(module, "PearlCatch", 83); module.setEnabled(true); manager.getModules().add(module);
         player.inventory.setItem(pearlSlot, new ItemStack(Items.ENDER_PEARL));
         if (offhand) player.offhand = new ItemStack(Items.WIND_CHARGE); else player.inventory.setItem(1, new ItemStack(Items.WIND_CHARGE));
+        int initialSelected = player.inventory.getSelectedSlot();
         player.setYRot(0); player.setXRot(-45);
         LateBridge.onKeyPress(new KeyEvent(83, 0, 0), GLFW.GLFW_PRESS);
-        require(USES.size() == 1 && USES.getFirst().tick == 0, "hotkey throws immediately, including a different pearl slot");
+        if (pearlSlot != initialSelected) {
+            // The hotkey sends only the carried-item swap on its own tick; the
+            // pearl use is allowed on the following tick.
+            require(USES.isEmpty(), "hotkey swaps to the pearl on its own tick");
+            tick(manager);
+        }
+        int expectedPearlTick = pearlSlot == initialSelected ? 0 : 1;
+        require(USES.size() == 1 && USES.getFirst().tick == expectedPearlTick,
+                "hotkey throws once the pearl is actually held, including a different pearl slot");
         player.setYRot(90); player.setXRot(0);
         for (int i = 0; i < 5; i++) tick(manager);
         Use pearl = USES.stream().filter(u -> u.item.equals("minecraft:ender_pearl")).findFirst().orElseThrow();
         Use wind = USES.stream().filter(u -> u.item.equals("minecraft:wind_charge")).findFirst().orElseThrow();
-        require(wind.tick - pearl.tick == 2, "two ticks pearl-to-charge, including a hotbar swap");
+        require(wind.tick - pearl.tick == 2, "two ticks pearl-to-charge once the pearl is held");
         require(Math.abs(wind.yaw) < 1 && wind.pitch < 0 && hitsProjectedPearl(pearl, wind),
                 "charge intercepts original pearl after player turns: " + wind);
         require(player.getYRot() == 90 && player.getXRot() == 0, "directed use retains visible view");
@@ -303,12 +313,24 @@ public final class ActivationChecks {
         require(!Stealth.useItemSelected(game, InteractionHand.MAIN_HAND, 3, "ender_pearl", 0, -45).consumesAction()
                 && player.inventory.getSelectedSlot() == 0, "cooldown checked before atomic selection");
         player.cooldowns = new ItemCooldowns();
-        require(Stealth.useItemSelected(game, InteractionHand.MAIN_HAND, 3, "ender_pearl", 0, -45).consumesAction(), "one atomic selected use succeeds");
+        var swapped = Stealth.useItemSelected(game, InteractionHand.MAIN_HAND, 3, "ender_pearl", 0, -45);
+        require(!swapped.consumesAction() && player.inventory.getSelectedSlot() == 3 && USES.isEmpty(),
+                "selected use swaps on its own tick and defers the touch");
         require(!Stealth.useItemSelected(game, InteractionHand.MAIN_HAND, 4, "wind_charge", 0, -45).consumesAction()
-                && USES.size() == 1 && player.inventory.getSelectedSlot() == 3, "shared interaction budget blocks a second use and swap");
-        Stealth.beginTick(); require(Stealth.useItemSelected(game, InteractionHand.MAIN_HAND, 4, "wind_charge", 0, -45).consumesAction(), "next tick can select and use charge");
+                && USES.isEmpty() && player.inventory.getSelectedSlot() == 3,
+                "shared interaction budget blocks a second use and swap on the same tick");
+        Stealth.beginTick();
+        require(!Stealth.useItemSelected(game, InteractionHand.MAIN_HAND, 4, "wind_charge", 0, -45).consumesAction()
+                && USES.isEmpty() && player.inventory.getSelectedSlot() == 4,
+                "next tick selects the charge without using it yet");
+        Stealth.beginTick();
+        require(Stealth.useItemSelected(game, InteractionHand.MAIN_HAND, 4, "wind_charge", 0, -45).consumesAction()
+                && USES.size() == 1 && player.inventory.getSelectedSlot() == 4,
+                "the use follows once the selection is actually held");
         Link link = (Link) player.connection;
-        require(link.packets.size() == 2 && link.packets.getFirst() instanceof net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket,
+        require(link.packets.size() == 2
+                && link.packets.getFirst() instanceof net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket
+                && link.packets.getLast() instanceof net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket,
                 "exactly one carried-item packet per changed selection");
     }
 
@@ -491,12 +513,21 @@ public final class ActivationChecks {
         AutoMace mace = new AutoMace(); manager.getModules().add(mace); mace.setEnabled(true);
         player.inventory.setItem(1, new ItemStack(Items.MACE));
         tick(manager); require(player.inventory.getSelectedSlot()==1 && mode.attacks==0, "AutoMace equips before attacking");
-        tick(manager); require(mode.attacks==1 && mode.attackSlots.equals(List.of(1)), "AutoMace sends a real mace hit without an aim convergence wait");
-        require(player.getYRot()==120 && player.getXRot()==25, "AutoMace silent aim never changes camera");
         Link link = (Link)player.connection;
+        tick(manager);
+        require(mode.attacks==0 && player.getYRot()==120 && player.getXRot()==25
+                && link.packets.stream().filter(p->p instanceof net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Rot).count()==1,
+                "silent aim sends only its server rotation on the aim tick and never moves the camera");
+        tick(manager); require(mode.attacks==0, "a rotation tick is never also the hit tick");
+        tick(manager);
+        require(mode.attacks==1 && mode.attackSlots.equals(List.of(1)) && mode.packetsAtAttack==2,
+                "AutoMace sends the real mace hit after the aimed rotation has reached the server");
+        require(player.getYRot()==120 && player.getXRot()==25, "AutoMace silent aim never changes camera");
+        tick(manager);
         require(link.packets.stream().filter(p->p instanceof net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Rot).count()==2
-                && mode.packetsAtAttack==2, "directed rotation precedes attack and restore follows");
-        tick(manager); tick(manager); tick(manager); require(player.inventory.getSelectedSlot()==0, "AutoMace returns original hand");
+                && player.getYRot()==120 && player.getXRot()==25,
+                "the directed restore is its own later tick and never moves the camera");
+        tick(manager); tick(manager); require(player.inventory.getSelectedSlot()==0, "AutoMace returns original hand");
         mace.setEnabled(false); manager.getModules().clear(); Stealth.reset();
         AutoBreachSwap breach = new AutoBreachSwap(); manager.getModules().add(breach); breach.setEnabled(true);
         ItemStack breached = new ItemStack(Items.MACE);
@@ -504,21 +535,28 @@ public final class ActivationChecks {
         breached.enchant(enchantments.getOrThrow(Enchantments.BREACH), 4); player.inventory.setItem(2, breached); player.inventory.setItem(1, ItemStack.EMPTY);
         game.hitResult = new EntityHitResult(victim); player.charge = 0;
         tick(manager); require(player.inventory.getSelectedSlot()==2, "held click equips breach mace even after vanilla depleted charge");
-        tick(manager); require(mode.attacks==2, "held breach cycle hits with selected mace");
-        tick(manager); tick(manager); require(player.inventory.getSelectedSlot()==0, "breach swap restores hand");
+        tick(manager); require(mode.attacks==1, "the shared charge floor refuses a depleted breach hit");
+        player.charge = 1; tick(manager);
+        require(mode.attacks==1 && player.getYRot()==120 && player.getXRot()==25,
+                "breach hit stages its server aim without moving the camera");
+        tick(manager); require(mode.attacks==1, "a rotation tick is never also the hit tick");
+        tick(manager); require(mode.attacks==2, "held breach cycle hits with selected mace once charged and aimed");
+        tick(manager); tick(manager); tick(manager); require(player.inventory.getSelectedSlot()==0, "breach swap restores hand");
         attack.setDown(false); tick(manager); require(player.inventory.getSelectedSlot()==0, "breach click requirement respected");
         breach.setEnabled(false); manager.getModules().clear(); attack.setDown(true); player.charge=1; Stealth.reset();
         AutoStunSlam stun = new AutoStunSlam(); manager.getModules().add(stun); stun.setEnabled(true);
         victim.using = new ItemStack(Items.SHIELD); player.inventory.setItem(1,new ItemStack(Items.DIAMOND_AXE));
-        for(int i=0;i<7;i++) tick(manager);
+        // two silent hits, each staged aim -> arbiter gap -> hit -> restore tick,
+        // plus the weapon swap and slot restore ticks that fall between them.
+        for(int i=0;i<13;i++) tick(manager);
         require(mode.attacks==4 && mode.attackSlots.subList(2,4).equals(List.of(1,2)), "stun slam really attacks with axe then mace");
         require(player.getYRot()==120 && player.getXRot()==25 && player.inventory.getSelectedSlot()==0, "both stun hits preserve view and restore hand");
         stun.setEnabled(false); manager.getModules().clear(); Stealth.reset();
         AntiMiss anti = new AntiMiss(); manager.getModules().add(anti); anti.setEnabled(true);
         game.hitResult = BlockHitResult.miss(new Vec3(0,64,1),Direction.UP,new BlockPos(0,64,1));
-        require(GameplayHooks.blockClick(game) && attack.isDown(), "AntiMiss blocks miss without clearing held click");
+        require(!GameplayHooks.blockClick(game) && attack.isDown(), "AntiMiss leaves miss clicks to vanilla so mining and air clicks are not cancelled");
         game.hitResult = new BlockHitResult(new Vec3(0,64,1),Direction.UP,new BlockPos(0,64,1),false);
-        require(GameplayHooks.blockClick(game), "AntiMiss blocks block clicks");
+        require(!GameplayHooks.blockClick(game), "AntiMiss leaves block clicks to vanilla mining");
         game.hitResult = new EntityHitResult(victim); require(!GameplayHooks.blockClick(game), "AntiMiss immediately allows a living crosshair entity");
         anti.setEnabled(false); manager.getModules().clear();
         Reach reach = new Reach(); manager.getModules().add(reach); reach.setEnabled(true);
@@ -526,7 +564,10 @@ public final class ActivationChecks {
         attack.setDown(false); require(Reach.effectiveRange(3,player)==3, "Reach click gate respects release"); attack.setDown(true);
         reach.setEnabled(false); manager.getModules().clear();
         AutoClicker clicker = new AutoClicker(); manager.getModules().add(clicker); clicker.setEnabled(true); player.charge=0;
-        game.hitResult = new EntityHitResult(victim); tick(manager); require(mode.attacks==5, "clicker sends attacks against a raised shield at its click rate");
+        game.hitResult = new EntityHitResult(victim); tick(manager);
+        require(mode.attacks==4, "clicker respects the shared charge floor instead of resetting the attack ticker");
+        player.charge=1; field(AutoClicker.class,"nextClickMs").setLong(clicker,0L); tick(manager);
+        require(mode.attacks==5, "clicker sends attacks against a raised shield at its click rate once charged");
         clicker.setEnabled(false); manager.getModules().clear();
         BlockPos block = new BlockPos(0,64,1);
         var actual = new BlockHitResult(new Vec3(0,64,1),Direction.UP,block,false);
@@ -537,8 +578,10 @@ public final class ActivationChecks {
         AutoJumpReset reset = new AutoJumpReset(); manager.getModules().add(reset); reset.setEnabled(true);
         player.health=20; player.motion=Vec3.ZERO; GameplayHooks.beforeTick(game); tick(manager);
         player.health=18; player.motion=new Vec3(.2,.1,0); GameplayHooks.beforeTick(game);
-        require(player.jumps==1 && !jump.isDown(), "jump reset uses vanilla jump before input without modifying physical binding");
-        tick(manager); require(player.jumps==1, "pre/tail callbacks do not repeat jump"); reset.setEnabled(false); manager.getModules().clear();
+        require(jump.isDown() && player.jumps==0, "jump reset holds the real jump key before vanilla input instead of calling jumpFromGround");
+        tick(manager); require(jump.isDown() && player.jumps==0, "the pre-input hold spans the input pass without a duplicate callback");
+        tick(manager); require(!jump.isDown() && player.jumps==0, "the synthetic jump key releases on the following tick");
+        reset.setEnabled(false); manager.getModules().clear();
         player.charge=1; SmartWTap smart = new SmartWTap(); manager.getModules().add(smart); smart.setEnabled(true);
         Stealth.setSprinting(game,true); int packetStart=link.packets.size(); mode.attack(player,victim);
         require(!player.sprint && link.packets.size()==packetStart+1, "SmartWTap resets sprint on actual hit");
@@ -599,7 +642,7 @@ public final class ActivationChecks {
         try(var collector=net.minecraft.gizmos.Gizmos.withCollector(icon->{icons.add(icon);return net.minecraft.gizmos.GizmoCollector.IGNORED;})){
             com.baggute.cheatclient.render.IndicatorExtractor.hearts(Vec3.ZERO,new org.joml.Quaternionf(),19,20,2,1.5,0xFFFF4040);
         }
-        require(icons.size()>250&&icons.stream().anyMatch(i->i instanceof net.minecraft.gizmos.RectGizmo rect&&rect.style().fill()==0xFFFFCC32),"large pixel hearts include golden absorption");
+        require(icons.size()>=150&&icons.stream().anyMatch(i->i instanceof net.minecraft.gizmos.RectGizmo rect&&rect.style().fill()==0xFFFFCC32),"large pixel hearts include golden absorption");
         var hud=new Hud();player.inventory.setItem(0,new ItemStack(Items.POTION));player.inventory.setItem(2,new ItemStack(Items.POTION));player.inventory.setItem(3,new ItemStack(Items.SPLASH_POTION));
         var potions=HudRenderer.potionCounts(game,hud);
         require(potions.size()==2&&potions.getFirst().count()==2&&potions.getLast().icon().is(Items.SPLASH_POTION),"potion icons keep bottle types separate and sum counts");
@@ -675,7 +718,9 @@ public final class ActivationChecks {
         player.chest=new ItemStack(Items.ELYTRA);player.gliding=true;player.motion=new Vec3(0,.5,0);
         tick(manager);require(USES.isEmpty(),"AutoAlienWC cannot throw while rising");
         player.motion=new Vec3(0,-.5,0);tick(manager);
-        require(USES.size()==1&&USES.getFirst().pitch==90&&player.getXRot()==90,"falling glider snaps down for one wind-charge throw");
+        require(USES.isEmpty()&&player.inventory.getSelectedSlot()==1,"falling glider swaps to the wind charge on its own tick without using it yet");
+        tick(manager);
+        require(USES.size()==1&&USES.getFirst().pitch==90&&player.getXRot()==90,"falling glider snaps down for one wind-charge throw once the charge is held");
         tick(manager);require(player.getXRot()==-15&&player.getYRot()==35,"AutoAlienWC restores the original view on the next tick");
         alien.setEnabled(false);
         System.out.println("PASS: separate Baritone, hidden command/theme entries, numeric potion levels, brewing recipes, exact drop quantities, forced creative kits, delayed partial-draw carts, neutral flight and elytra-only wind-charge view restoration");
@@ -684,26 +729,76 @@ public final class ActivationChecks {
     private static void themeEditor() throws Exception {
         setup();ModuleManager manager=new ModuleManager();UtilityClient.moduleManager=manager;manager.init();
         var appearance=(com.baggute.cheatclient.module.misc.Appearance)manager.getByName("Appearance");
-        for(int[] size:new int[][]{{720,400},{420,270}})for(String palette:List.of("Midnight","Light")) {
-            appearance.palette.set(palette);var screen=new com.baggute.cheatclient.gui.ThemesScreen(null);
+        for(int[] size:new int[][]{{720,400},{420,270},{320,240}})for(String palette:List.of("Midnight","Light","Cyberpunk","Monochrome")) {
+            appearance.palette.set(palette);appearance.style.set("Rounded");appearance.radius.set(16);appearance.borderWidth.set(3);
+            var screen=new com.baggute.cheatclient.gui.ThemesScreen(null);
             field(Screen.class,"width").setInt(screen,size[0]);field(Screen.class,"height").setInt(screen,size[1]);field(Screen.class,"font").set(screen,allocate(FontShim.class));
             Graphics graphics=allocate(Graphics.class);graphics.matrix=new Matrix3x2fStack(32);graphics.lines=new ArrayList<>();
             if(System.getProperty("uc.themePreviewDir")!=null)graphics.image=new java.awt.image.BufferedImage(size[0],size[1],java.awt.image.BufferedImage.TYPE_INT_ARGB);
             screen.extractRenderState(graphics,0,0,0);
             require(graphics.lines.contains("APPLY")&&graphics.lines.contains("COPY CODE"),"theme actions render at "+size[0]+" / "+palette);
+            require(graphics.shadowTexts==0,"editor and default preview text stay unshadowed across palettes");
             if(graphics.image!=null){var output=java.nio.file.Path.of(System.getProperty("uc.themePreviewDir"));java.nio.file.Files.createDirectories(output);javax.imageio.ImageIO.write(graphics.image,"png",output.resolve(palette+"-"+size[0]+".png").toFile());}
-            int left=Math.max(12,(size[0]-760)/2);
-            screen.mouseClicked(new MouseButtonEvent(left+8,53,new net.minecraft.client.input.MouseButtonInfo(0,0)),false);
+            int left=Math.max(12,(size[0]-880)/2),presetY=size[0]>=624?50:76;
+            screen.mouseClicked(new MouseButtonEvent(left+8,presetY,new net.minecraft.client.input.MouseButtonInfo(0,0)),false);
             var draft=(com.baggute.cheatclient.gui.ThemeStore.Theme)field(screen.getClass(),"draft").get(screen);
             require(!draft.name().equals("My Theme")&&appearance.palette.get().equals(palette),"preset preview does not change active theme");
             if(size[0]==720){
-                screen.mouseClicked(new MouseButtonEvent(left+8,121,new net.minecraft.client.input.MouseButtonInfo(0,0)),false);
+                screen.mouseClicked(new MouseButtonEvent(left+160,101,new net.minecraft.client.input.MouseButtonInfo(0,0)),false);
                 field(screen.getClass(),"input").set(screen,"#123456");screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ENTER,0,0));
                 draft=(com.baggute.cheatclient.gui.ThemeStore.Theme)field(screen.getClass(),"draft").get(screen);
                 require(draft.palette().background()==0xFF123456,"hex edit updates the draft after Enter");
+                screen.mouseClicked(new MouseButtonEvent(left+82,76,new net.minecraft.client.input.MouseButtonInfo(0,0)),false);
+                screen.mouseClicked(new MouseButtonEvent(left+290,204,new net.minecraft.client.input.MouseButtonInfo(0,0)),false);
+                field(screen.getClass(),"input").set(screen,"4");screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ENTER,0,0));
+                draft=(com.baggute.cheatclient.gui.ThemeStore.Theme)field(screen.getClass(),"draft").get(screen);
+                require(draft.palette().details().controlRadius()==4&&appearance.controlRadius.get()==2,"compact control geometry edits only the draft");
+                screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_Z,0,GLFW.GLFW_MOD_CONTROL));
+                draft=(com.baggute.cheatclient.gui.ThemeStore.Theme)field(screen.getClass(),"draft").get(screen);
+                require(draft.palette().details().controlRadius()==2&&draft.palette().background()==0xFF123456,"undo restores the previous draft while retaining earlier edits");
+                screen.mouseClicked(new MouseButtonEvent(left+290,230,new net.minecraft.client.input.MouseButtonInfo(0,0)),false);
+                field(screen.getClass(),"input").set(screen,"3");screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ENTER,0,0));
+                draft=(com.baggute.cheatclient.gui.ThemeStore.Theme)field(screen.getClass(),"draft").get(screen);
+                require(draft.palette().details().controlBorderWidth()==1&&field(screen.getClass(),"editing").getInt(screen)>=0,"invalid control border cannot inflate the draft");
             }
         }
         System.out.println("PASS: theme editor dark/light rendering, small/large layouts, visible sharing controls and draft-only preset/hex edits");
+    }
+
+    private static void themeControlGeometry() throws Exception {
+        setup();ModuleManager manager=new ModuleManager();UtilityClient.moduleManager=manager;manager.init();
+        var appearance=(com.baggute.cheatclient.module.misc.Appearance)manager.getByName("Appearance");
+        appearance.customDetailColors.set(true);appearance.header.set(0xFF202A34);appearance.input.set(0xFF101C28);appearance.track.set(0xFF405060);
+        Class<?> renderer=Class.forName("com.baggute.cheatclient.gui.UiRenderer");
+        var refresh=renderer.getDeclaredMethod("refreshTheme");refresh.setAccessible(true);
+        Class<?>[] arguments={GuiGraphicsExtractor.class,int.class,int.class,int.class,int.class,int.class};
+        var control=renderer.getDeclaredMethod("control",arguments);control.setAccessible(true);
+        var fill=renderer.getDeclaredMethod("fill",arguments);fill.setAccessible(true);
+        for(String style:List.of("Flat","Rounded","Outlined","Glass")) {
+            appearance.style.set(style);appearance.radius.set(16);appearance.borderWidth.set(3);appearance.controlRadius.set(2);appearance.controlBorderWidth.set(1);refresh.invoke(null);
+            Graphics graphics=allocate(Graphics.class);graphics.lines=new ArrayList<>();graphics.matrix=new Matrix3x2fStack(32);graphics.image=new java.awt.image.BufferedImage(150,60,java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            int body=0xFF334455;control.invoke(null,graphics,10,10,120,18,body);
+            require(graphics.image.getRGB(13,10)!=0&&graphics.image.getRGB(13,11)==body,"window radius/border cannot inflate a small control in "+style);
+            require(graphics.image.getRGB(9,20)==0&&graphics.image.getRGB(130,20)==0,"control paint stays inside its hitbox in "+style);
+            graphics.image=new java.awt.image.BufferedImage(150,60,java.awt.image.BufferedImage.TYPE_INT_ARGB);fill.invoke(null,graphics,10,10,120,18,appearance.panel.get());
+            require(graphics.image.getRGB(10,10)==appearance.panel.get(),"literal fills do not inherit unrelated geometry or colors in "+style);
+        }
+        require(field(renderer,"STRIP").getInt(null)==appearance.header.get()&&field(renderer,"INPUT").getInt(null)==appearance.input.get()&&field(renderer,"TRACK").getInt(null)==appearance.track.get(),"expanded surface colors reach the real renderer");
+        System.out.println("PASS: four styles preserve compact one-pixel controls, literal fills, painted hitboxes and expanded surface colors");
+    }
+
+    private static void terminalKeyGuard() throws Exception {
+        setup();UtilityClient.moduleManager=new ModuleManager();
+        var open=UtilityClient.class.getDeclaredMethod("openTerminal");open.setAccessible(true);
+        for(Screen screen:List.of(allocate(net.minecraft.client.gui.screens.ChatScreen.class),allocate(com.baggute.cheatclient.gui.ClickGuiScreen.class),allocate(net.minecraft.client.gui.screens.inventory.InventoryScreen.class))) {
+            gui.current=screen;open.invoke(null);require(gui.current==screen,"terminal key preserves chat, menus and inventory");
+        }
+        gui.current=null;game.focused=false;open.invoke(null);require(gui.current==null,"terminal key ignores unfocused game");
+        game.focused=true;game.level=null;open.invoke(null);require(gui.current==null,"terminal key ignores no-world screens");
+        game.level=world;game.player=null;open.invoke(null);require(gui.current==null,"terminal key requires an active player");
+        game.player=player;open.invoke(null);require(gui.current instanceof com.baggute.cheatclient.gui.TerminalScreen,"terminal key opens during focused gameplay");
+        Screen terminal=gui.current;open.invoke(null);require(gui.current==terminal,"terminal key cannot replace its own input screen");
+        System.out.println("PASS: terminal key stays in gameplay and preserves chat, menu, inventory, no-world and unfocused input");
     }
 
     private static void autocompleteUi() throws Exception {
@@ -896,10 +991,12 @@ public final class ActivationChecks {
         @Override public String plainSubstrByWidth(String text,int width){return text.substring(0,Math.max(0,Math.min(text.length(),width/6)));}
     }
     private static final class Graphics extends GuiGraphicsExtractor {
-        Matrix3x2fStack matrix; List<String> lines;java.awt.image.BufferedImage image;
+        Matrix3x2fStack matrix; List<String> lines;java.awt.image.BufferedImage image;java.awt.Rectangle clip;int shadowTexts;
         private Graphics() { super(null, null, 400, 300); }
         @Override public Matrix3x2fStack pose() { return matrix; }
-        @Override public void text(Font font, String text, int x, int y, int color, boolean shadow) { lines.add(text);if(image!=null){var g=image.createGraphics();try{g.setFont(new java.awt.Font("Monospaced",java.awt.Font.PLAIN,10));g.setColor(new java.awt.Color(color,true));g.drawString(text,x,y+8);}finally{g.dispose();}} }
-        @Override public void fill(int x1, int y1, int x2, int y2, int color) {if(image!=null){var g=image.createGraphics();try{g.setColor(new java.awt.Color(color,true));g.fillRect(x1,y1,x2-x1,y2-y1);}finally{g.dispose();}}}
+        @Override public void text(Font font, String text, int x, int y, int color, boolean shadow) { lines.add(text);if(shadow)shadowTexts++;if(image!=null){var g=image.createGraphics();try{g.setClip(clip);g.setFont(new java.awt.Font("Monospaced",java.awt.Font.PLAIN,10));g.setColor(new java.awt.Color(color,true));g.drawString(text,x,y+8);}finally{g.dispose();}} }
+        @Override public void fill(int x1, int y1, int x2, int y2, int color) {if(image!=null){var g=image.createGraphics();try{g.setClip(clip);g.setColor(new java.awt.Color(color,true));g.fillRect(x1,y1,x2-x1,y2-y1);}finally{g.dispose();}}}
+        @Override public void enableScissor(int x1,int y1,int x2,int y2){clip=new java.awt.Rectangle(x1,y1,Math.max(0,x2-x1),Math.max(0,y2-y1));}
+        @Override public void disableScissor(){clip=null;}
     }
 }

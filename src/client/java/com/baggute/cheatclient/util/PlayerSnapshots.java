@@ -45,6 +45,8 @@ public final class PlayerSnapshots {
                            List<Piece> armor, List<Piece> tools, long stamp) {}
 
     private static final Map<String, Snapshot> BY_NAME = new LinkedHashMap<>();
+    /** Bound on remembered players so a long session cannot grow the cache forever. */
+    private static final int MAX_SNAPSHOTS = 512;
 
     private PlayerSnapshots() {}
 
@@ -55,7 +57,16 @@ public final class PlayerSnapshots {
         for (var entity : mc.level.entitiesForRendering()) {
             if (!(entity instanceof Player p) || p == mc.player) continue;
             if (p.getHealth() <= 0) continue;
-            BY_NAME.put(key(p.getName().getString()), capture(p));
+            String k = key(p.getName().getString());
+            // Re-insert so the newest sighting is last and eviction drops the oldest.
+            BY_NAME.remove(k);
+            BY_NAME.put(k, capture(p));
+        }
+        while (BY_NAME.size() > MAX_SNAPSHOTS) {
+            var it = BY_NAME.entrySet().iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
         }
     }
 
@@ -136,10 +147,10 @@ public final class PlayerSnapshots {
     }
 
     public static boolean isOnline(Minecraft mc, String name) {
-        if (mc.level == null) return false;
+        if (mc.level == null || name == null) return false;
         for (var entity : mc.level.entitiesForRendering()) {
-            if (!(entity instanceof LivingEntity le)) continue;
-            if (le.getName().getString().equalsIgnoreCase(name)) return true;
+            if (!(entity instanceof Player p)) continue;
+            if (p.getName().getString().equalsIgnoreCase(name)) return true;
         }
         return false;
     }

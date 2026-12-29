@@ -16,6 +16,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.Random;
 
@@ -36,13 +37,15 @@ import java.util.Random;
  * a tick that already swapped or rotated. The ordering is enforced by the arbiter,
  * not by this file remembering to check.
  *
- * <p><b>Charge gate.</b> The vanilla attack bar is skipped deliberately. Shield
- * damage is a durability race, not a damage roll, so the module spends the tick on a
- * packet instead of waiting for 0.95. Every other arbiter guarantee still applies:
- * one attack packet per tick, target inside {@code entityInteractionRange() + 0.5},
- * no rotation on the tick. Between real attacks the module sends
- * {@code LocalPlayer.swing} - the same packet a click on air produces - so the
- * animation and the click rate match the packet stream.
+ * <p><b>Charge gate.</b> Every hit in the cycle, the opening one and each burst
+ * hit, goes through the charged {@code Stealth.attack} path (0.95 floor). An
+ * uncharged every-other-tick mace stream is the clearest early-swing signature a
+ * combat check resolves; the burst therefore waits for the mace to recharge
+ * instead of spending the tick on an uncharged packet. Every other arbiter
+ * guarantee still applies: one attack packet per tick, target inside
+ * {@code entityInteractionRange() + 0.5}, no rotation on the tick. Between real
+ * attacks the module sends {@code LocalPlayer.swing} - the same packet a click
+ * on air produces - so the animation and the click rate match the packet stream.
  *
  * <p><b>Mace, not axe.</b> A mace does not carry the axe's shield-disable debuff, so
  * the shield falls to raw hit pressure and knockback rather than a cooldown. The
@@ -67,7 +70,6 @@ public class ShieldBreaker extends Module {
     private final BoolSetting spamMace;
     private final IntSetting attacksPerBurst;
     private final BoolSetting autoSwap;
-    private final IntSetting swapToSlot;
     private final IntSetting swapBackDelay;
     private final IntSetting delayBeforeBreaking;
     private final BoolSetting shieldStun;
@@ -83,6 +85,10 @@ public class ShieldBreaker extends Module {
 
     private int maceSlot = -1;
     private int previousSlot = -1;
+    /** Slot the module itself selected; -1 when it does not own the selection. */
+    private int ownedSlot = -1;
+    /** True when the player already held the mace; no return swap is owed. */
+    private boolean ownedMace;
 
     private Player lastTarget;
     private boolean targetWasBlocking;
@@ -101,7 +107,6 @@ public class ShieldBreaker extends Module {
         this.spamMace            = new BoolSetting("spamMace", "Keep swinging until the shield drops", true);
         this.attacksPerBurst     = new IntSetting("attacksPerBurst", "Real attacks per burst", 4, 1, 20);
         this.autoSwap            = new BoolSetting("autoSwap", "Auto-swap to the mace from the hotbar", true);
-        this.swapToSlot          = new IntSetting("swapToSlot", "Fallback slot to return to (1-9)", 1, 1, 9);
         this.swapBackDelay       = new IntSetting("swapBackDelay", "Ticks before the return swap", 2, 0, 20);
         this.delayBeforeBreaking = new IntSetting("delayBeforeBreaking", "Delay before breaking (ms)", 150, 0, 2000);
         this.shieldStun          = new BoolSetting("shieldStun", "Follow up after the shield drops", true);
@@ -112,7 +117,6 @@ public class ShieldBreaker extends Module {
         addSetting(spamMace);
         addSetting(attacksPerBurst);
         addSetting(autoSwap);
-        addSetting(swapToSlot);
         addSetting(swapBackDelay);
         addSetting(delayBeforeBreaking);
         addSetting(shieldStun);
@@ -126,8 +130,21 @@ public class ShieldBreaker extends Module {
             return;
         }
         if (mc.gui.screen() != null || mc.isPaused()) return;
+        if (ownedMace && ownedSlot >= 0
+                && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
+            // Someone else changed the selection: the burst is over and there is no
+            // return swap to make on the player's behalf.
+            ownedMace = false;
+            ownedSlot = -1;
+            previousSlot = -1;
+            maceSlot = -1;
+            attacksRemaining = 0;
+            swingNext = false;
+            returnWait = 0;
+            enter(State.IDLE);
+        }
 
-        if (onclick.get() && !mc.options.keyAttack.isDown() && state != State.RETURN) {
+        if (onclick.get() && (mc.options == null || !mc.options.keyAttack.isDown()) && state != State.RETURN) {
             if (state != State.RETURN) abort();
             return;
         }
@@ -193,6 +210,8 @@ public class ShieldBreaker extends Module {
         if (isMaceHeld(mc)) {
             // Nothing to carry: the mace is already the held item.
             previousSlot = -1;
+            ownedMace = false;
+            ownedSlot = -1;
             enter(State.ATTACK);
             return;
         }
@@ -210,7 +229,7 @@ public class ShieldBreaker extends Module {
         if (maceSlot < 0) { logMissingMace(); abort(); return; }
 
         if (previousSlot < 0) previousSlot = mc.player.getInventory().getSelectedSlot();
-        if (Stealth.swapSlot(mc, maceSlot)) enter(State.ATTACK);
+        if (Stealth.swapSlot(mc, maceSlot)) { ownedMace = true; ownedSlot = maceSlot; enter(State.ATTACK); }
     }
 
     private void tickAttack(Minecraft mc) {
@@ -222,9 +241,12 @@ public class ShieldBreaker extends Module {
         // swinging at where the player used to be.
         if (target == null || !Stealth.inEntityReach(mc.player, target)) { abort(); return; }
 
-        // False here is a one-tick deferral (a rotation or swap already spent this
-        // tick), not a rejection: the reach and validity checks above are the reject.
-        if (!Stealth.attack(mc, target, true)) return;
+        // The scanner can pick a shield holder the player is not looking at, and
+        // the server resolves an attack against the view it currently holds. Stage
+        // the aim server-side first; false is a deferral, not a rejection.
+        float[] aim = aimAt(mc, target);
+        if (!Stealth.attackDirected(this, mc, target, aim[0], aim[1], true,
+                Stealth.MIN_ATTACK_STRENGTH)) return;
 
         lastAttackMs = System.currentTimeMillis();
         attacksRemaining = Math.max(0, attacksPerBurst.get() - 1);
@@ -234,9 +256,10 @@ public class ShieldBreaker extends Module {
     }
 
     private void tickSpam(Minecraft mc) {
+        if (!isMaceHeld(mc)) { endBurst(); return; }
         Player target = resolveTarget(mc);
         if (target == null || !Stealth.inEntityReach(mc.player, target)) { endBurst(); return; }
-        if (stateTicks > PHASE_TIMEOUT * 2) { endBurst(); return; }
+        if (stateTicks > 80 * Math.max(1, attacksPerBurst.get())) { endBurst(); return; }
 
         // Alternate: the animation tick keeps the click rate and the packet stream
         // in the same shape a fast player produces.
@@ -246,7 +269,9 @@ public class ShieldBreaker extends Module {
             return;
         }
 
-        if (!Stealth.attackUncharged(mc, target, true)) return;
+        float[] aim = aimAt(mc, target);
+        if (!Stealth.attackDirected(this, mc, target, aim[0], aim[1], true,
+                Stealth.MIN_ATTACK_STRENGTH)) return;
 
         lastAttackMs = System.currentTimeMillis();
         swingNext = true;
@@ -255,19 +280,28 @@ public class ShieldBreaker extends Module {
 
     private void tickReturn(Minecraft mc) {
         if (returnWait > 0) { returnWait--; return; }
-        if (stateTicks > PHASE_TIMEOUT * 2) {
+        if (!ownedMace || previousSlot < 0 || ownedSlot < 0) {
+            // The player brought the mace; never swap them to the fallback slot.
             previousSlot = -1;
             maceSlot = -1;
+            ownedMace = false;
+            ownedSlot = -1;
             enter(State.IDLE);
+            return;
+        }
+        if (stateTicks > PHASE_TIMEOUT * 2) {
+            // Stay in RETURN and retry later: dropping the state here left the
+            // player stuck on the mace with no automatic way back.
+            stateTicks = 0;
             return;
         }
         if (Stealth.swapBlocked() || Stealth.attackedThisTick()) return;
 
-        int back = previousSlot >= 0
-                ? previousSlot
-                : Math.max(0, Math.min(8, swapToSlot.get() - 1));
+        int back = previousSlot;
         previousSlot = -1;
         maceSlot = -1;
+        ownedMace = false;
+        ownedSlot = -1;
 
         if (back == mc.player.getInventory().getSelectedSlot()) { enter(State.IDLE); return; }
 
@@ -276,6 +310,7 @@ public class ShieldBreaker extends Module {
         } else {
             // Arbiter refused: keep the target slot and retry on the next tick.
             previousSlot = back;
+            ownedMace = true;
         }
     }
 
@@ -288,12 +323,19 @@ public class ShieldBreaker extends Module {
 
     /** Drops the cycle but still puts the hotbar back. */
     private void abort() {
+        // A staged silent aim may still be owned from a deferred attackDirected tick;
+        // release it now so other modules are not locked out until its timeout.
+        Stealth.cancelDirected(Minecraft.getInstance(), this);
         attacksRemaining = 0;
         swingNext = false;
-        if (previousSlot >= 0) {
+        if (ownedMace && previousSlot >= 0) {
             returnWait = 0;
             enter(State.RETURN);
         } else {
+            previousSlot = -1;
+            maceSlot = -1;
+            ownedMace = false;
+            ownedSlot = -1;
             enter(State.IDLE);
         }
     }
@@ -364,6 +406,15 @@ public class ShieldBreaker extends Module {
         return isMace(mc.player.getMainHandItem());
     }
 
+    /** Yaw/pitch toward the closest point of the target's box, for the staged aim. */
+    private float[] aimAt(Minecraft mc, Entity target) {
+        Vec3 point = AimPipeline.closestPoint(target, mc.player.getEyePosition(1.0f), 0);
+        Vec3 delta = point.subtract(mc.player.getEyePosition(1.0f));
+        return new float[]{
+                (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90),
+                (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)))};
+    }
+
     private int findMaceSlot(Minecraft mc) {
         for (int i = 0; i < 9; i++) {
             if (isMace(mc.player.getInventory().getItem(i))) return i;
@@ -392,10 +443,11 @@ public class ShieldBreaker extends Module {
         if (Stealth.swapBlocked() || Stealth.attackedThisTick()) return;
 
         lastStunPacketMs = now;
-        mc.player.setSprinting(true);
-        mc.player.connection.send(new ServerboundPlayerCommandPacket(
-                mc.player, ServerboundPlayerCommandPacket.Action.START_SPRINTING));
-        Stealth.attack(mc, target);
+        // One idempotent sprint command: the old manual set+send duplicated
+        // vanilla's own state sync on the next tick.
+        Stealth.setSprinting(mc, true);
+        float[] aim = aimAt(mc, target);
+        Stealth.attackDirected(this, mc, target, aim[0], aim[1], true, Stealth.MIN_ATTACK_STRENGTH);
     }
 
     @Override
@@ -407,6 +459,8 @@ public class ShieldBreaker extends Module {
         returnWait = 0;
         maceSlot = -1;
         previousSlot = -1;
+        ownedSlot = -1;
+        ownedMace = false;
         lastTarget = null;
         targetWasBlocking = false;
         firstBlockDetectedMs = 0L;
@@ -418,8 +472,10 @@ public class ShieldBreaker extends Module {
     @Override
     protected void onDisable() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null && previousSlot >= 0
-                && mc.player.getInventory().getSelectedSlot() != previousSlot) {
+        Stealth.cancelDirected(mc, this);
+        if (mc.player != null && ownedMace && ownedSlot >= 0 && previousSlot >= 0
+                && mc.player.getInventory().getSelectedSlot() == ownedSlot
+                && ownedSlot != previousSlot) {
             Stealth.restoreSlot(mc, previousSlot);
         }
         state = State.IDLE;
@@ -428,6 +484,8 @@ public class ShieldBreaker extends Module {
         returnWait = 0;
         maceSlot = -1;
         previousSlot = -1;
+        ownedSlot = -1;
+        ownedMace = false;
         UtilityClient.LOGGER.info("[ShieldBreaker] disabled");
     }
 }

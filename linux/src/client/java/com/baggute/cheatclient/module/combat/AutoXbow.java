@@ -82,6 +82,9 @@ public final class AutoXbow extends Module {
     private String fireItem;
     private InteractionHand crossbowHand;
     private boolean chargingCrossbow;
+    private boolean pendingRelease;
+    private LocalPlayer pendingReleaseOwner;
+    private ItemStack pendingReleaseUse;
     private boolean loadingReleased;
     private int loadAckTicks;
     private int expectedSlot = -1;
@@ -142,6 +145,10 @@ public final class AutoXbow extends Module {
         Minecraft mc = Minecraft.getInstance();
         if (!isEnabled() || state != State.IDLE) return false;
         if (mc.player == null || mc.level == null || mc.gameMode == null) return false;
+        if (pendingRelease) {
+            retryPendingRelease(mc);
+            if (pendingRelease) return false;
+        }
 
         String missing = missingItem(mc);
         if (!missing.isEmpty()) {
@@ -174,6 +181,7 @@ public final class AutoXbow extends Module {
             reset(mc, true);
             return;
         }
+        retryPendingRelease(mc);
 
         if (badTicks > 0 && --badTicks == 0) badAnchor = null;
 
@@ -454,8 +462,8 @@ public final class AutoXbow extends Module {
             int duration = CrossbowItem.getChargeDuration(crossbow, player);
             if (player.getTicksUsingItem() >= duration) {
                 if (!Stealth.canInteract(mc)) return Step.WAITING;
-                mc.gameMode.releaseUsingItem(player);
-                Stealth.markInteraction();
+                if (!Stealth.releaseUsingItem(mc)) return Step.WAITING;
+                clearPendingRelease();
                 chargingCrossbow = false;
                 loadingReleased = true; loadAckTicks = 0;
                 // The item becomes charged on release; isCharged() is re-read next
@@ -741,12 +749,27 @@ public final class AutoXbow extends Module {
 
     private void reset(Minecraft mc, boolean restoreSlot) {
         missShot = null;
-        if (chargingCrossbow && owner == mc.player && mc.player != null && mc.gameMode != null
-                && mc.player.isUsingItem()) {
-            mc.gameMode.releaseUsingItem(mc.player);
-            Stealth.markInteraction();
+        if (pendingRelease && (mc.player == null || pendingReleaseOwner != mc.player
+                || !mc.player.isUsingItem() || pendingReleaseUse == null
+                || !ItemStack.isSameItemSameComponents(mc.player.getUseItem(), pendingReleaseUse))) {
+            clearPendingRelease();
         }
-        chargingCrossbow = false;
+        if (!chargingCrossbow && pendingRelease && Stealth.canInteract(mc)) {
+            retryPendingRelease(mc);
+        }
+        if (chargingCrossbow) {
+            if (owner == mc.player && mc.player != null && mc.gameMode != null
+                    && mc.player.isUsingItem()) {
+                if (Stealth.releaseUsingItemOrQueue(mc)) {
+                    clearPendingRelease();
+                } else {
+                    pendingRelease = true;
+                    pendingReleaseOwner = mc.player;
+                    pendingReleaseUse = mc.player.getUseItem();
+                }
+            }
+            chargingCrossbow = false;
+        }
         loadingReleased = false; loadAckTicks = 0; expectedSlot = -1; afterCharge = State.PLACE_RAIL;
 
         if (restoreSlot && owner == mc.player && originalSlot >= 0 && mc.player != null) {
@@ -768,6 +791,25 @@ public final class AutoXbow extends Module {
         owner = null;
         existingCarts.clear();
         com.baggute.cheatclient.module.misc.Debug.stage("AutoXbow", "IDLE");
+    }
+
+    /** A refused release is retried next tick; the item stays owned until it lands. */
+    private void retryPendingRelease(Minecraft mc) {
+        if (!pendingRelease) return;
+        if (mc.player == null || pendingReleaseOwner != mc.player || !mc.player.isUsingItem()
+                || pendingReleaseUse == null
+                || !ItemStack.isSameItemSameComponents(mc.player.getUseItem(), pendingReleaseUse)) {
+            clearPendingRelease();
+            return;
+        }
+        if (mc.gameMode == null) return;
+        if (Stealth.releaseUsingItem(mc)) clearPendingRelease();
+    }
+
+    private void clearPendingRelease() {
+        pendingRelease = false;
+        pendingReleaseOwner = null;
+        pendingReleaseUse = null;
     }
 
     private long lastDiagnostic;

@@ -88,7 +88,7 @@ public final class StealthConfig {
      * normal the moment it closes. On by default — a menu left readable in a
      * recording gives away the client faster than any HUD ever did.
      */
-    private boolean hideClientScreens;
+    private boolean hideClientScreens = true;
 
     /**
      * Treat capture as active even when no recorder process is recognised.
@@ -171,13 +171,15 @@ public final class StealthConfig {
             if (root.has("hudOverlay")) {
                 fresh.hudOverlay = root.get("hudOverlay").getAsBoolean();
             }
-            if (fresh.panicKey < 0) fresh.panicKey = GLFW.GLFW_KEY_RIGHT_CONTROL;
+            if (fresh.panicKey < 0 || fresh.panicKey > GLFW.GLFW_KEY_LAST) fresh.panicKey = GLFW.GLFW_KEY_RIGHT_CONTROL;
             // Old files carry Right Shift here. The GUI no longer opens on it, so a
             // panic key left on it would never be reachable through the hold path.
             if (fresh.panicKey == GLFW.GLFW_KEY_RIGHT_SHIFT) {
                 fresh.panicKey = GLFW.GLFW_KEY_RIGHT_CONTROL;
             }
-            if (fresh.releaseKey < 0) fresh.releaseKey = GLFW.GLFW_KEY_END;
+            if (fresh.releaseKey < 0 || fresh.releaseKey > GLFW.GLFW_KEY_LAST || fresh.releaseKey == fresh.panicKey) {
+                fresh.releaseKey = fallbackReleaseKey(fresh.panicKey);
+            }
         } catch (Exception malformed) {
             // A corrupt stealth file must not take the client down; defaults are safe.
         }
@@ -227,16 +229,27 @@ public final class StealthConfig {
         return panicKey;
     }
 
-    public void setPanicKey(int key) {
+    public synchronized void setPanicKey(int key) {
+        if (key < 0 || key > GLFW.GLFW_KEY_LAST) return;
         this.panicKey = key;
+        // One key must never be both: equal keys would make release unreachable.
+        if (this.releaseKey == key) this.releaseKey = fallbackReleaseKey(key);
         save();
+    }
+
+    /** A release key that never equals {@code panicKey}. */
+    private static int fallbackReleaseKey(int panicKey) {
+        if (panicKey != GLFW.GLFW_KEY_END) return GLFW.GLFW_KEY_END;
+        if (panicKey != GLFW.GLFW_KEY_HOME) return GLFW.GLFW_KEY_HOME;
+        return GLFW.GLFW_KEY_PAGE_DOWN;
     }
 
     public int releaseKey() {
         return releaseKey;
     }
 
-    public void setReleaseKey(int key) {
+    public synchronized void setReleaseKey(int key) {
+        if (key < 0 || key > GLFW.GLFW_KEY_LAST || key == panicKey) return;
         this.releaseKey = key;
         save();
     }
@@ -296,12 +309,12 @@ public final class StealthConfig {
     }
 
     /** True while a window affinity applied by this client is in force. */
-    public boolean affinityActive() {
+    public synchronized boolean affinityActive() {
         return affinityActive;
     }
 
     /** The HWND carrying {@link #affinityActive}, or 0. */
-    public long affinityWindow() {
+    public synchronized long affinityWindow() {
         return affinityWindow;
     }
 

@@ -32,13 +32,19 @@ public class Flight extends Module {
     private com.baggute.cheatclient.util.AbilityLease abilityLease;
 
     private void restoreAbilities(Minecraft mc) {
-        if (abilityLease != null) abilityLease.restore(mc.player);
+        if (abilityLease != null) abilityLease.restoreOwned();
         abilityLease = null;
     }
 
     private void applyAbilities(Minecraft mc) {
         var abilities = mc.player.getAbilities();
-        if (abilityLease == null || !abilityLease.ownedBy(mc.player, abilities))
+        if (abilityLease != null && !abilityLease.ownedBy(mc.player, abilities)) {
+            // Owner changed while enabled: restore the old owner's abilities before
+            // replacing the lease instead of leaking them.
+            abilityLease.restoreOwned();
+            abilityLease = null;
+        }
+        if (abilityLease == null)
             abilityLease = new com.baggute.cheatclient.util.AbilityLease(mc.player, abilities);
         abilityLease.apply((float) (VANILLA_FLYING_SPEED * Math.min(speed.get(), FLY_CEILING)
                 / VANILLA_FLY_BLOCKS_PER_SECOND));

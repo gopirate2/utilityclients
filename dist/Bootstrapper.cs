@@ -24,6 +24,11 @@ internal static partial class Bootstrapper {
     internal static string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "depends");
     internal static string AppRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UtilityClient");
     internal static bool Shortcuts = true;
+    // A desktop icon is a choice, not a side effect of installing. The start menu
+    // entry still goes in so the launcher is reachable; the desktop copy only
+    // appears when the person ticks the box on the setup form or passes
+    // --desktop-shortcut, and UserShortcut("desktop", ...) can add it later.
+    internal static bool DesktopShortcut = false;
     internal static string ShortcutDirectory;
     internal static string LastShortcutWarning = "";
     internal static string CurrentStage = "Check system";
@@ -42,6 +47,8 @@ internal static partial class Bootstrapper {
                     case "--root": Root = Path.GetFullPath(args[++i]); break;
                     case "--app-dir": AppRoot = Path.GetFullPath(args[++i]); break;
                     case "--no-shortcuts": Shortcuts = false; break;
+                    case "--desktop-shortcut": DesktopShortcut = true; break;
+                    case "--no-desktop-shortcut": DesktopShortcut = false; break;
                     case "--shortcut-dir": ShortcutDirectory = Path.GetFullPath(args[++i]); break;
                     case "--health": operation = "health"; quiet = true; break;
                     case "--export-linux": operation = "export"; exportPath = Path.GetFullPath(args[++i]); quiet = true; break;
@@ -167,7 +174,12 @@ internal static partial class Bootstrapper {
                     byte[] buffer = new byte[65536];
                     Stopwatch updates = Stopwatch.StartNew();
                     foreach (ZipArchiveEntry entry in archive.Entries) {
-                        string path = Path.GetFullPath(Path.Combine(stageDir, entry.FullName));
+                        // ZipArchive reports names with the platform separator on .NET
+                        // Framework, so fold them to the archive separator before the
+                        // boundary check. Both forms are valid path input on Windows;
+                        // folding keeps this identical to what ValidateZipMembers saw.
+                        string member = entry.FullName.Replace('\\', '/');
+                        string path = Path.GetFullPath(Path.Combine(stageDir, member.Replace('/', Path.DirectorySeparatorChar)));
                         if (!path.StartsWith(boundary, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Invalid package path");
                         if (entry.Name.Length == 0) { Directory.CreateDirectory(path); continue; }
                         Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -397,9 +409,14 @@ internal static partial class Bootstrapper {
         string target = Path.GetFullPath(LauncherPath);
         if (!File.Exists(target)) throw new IOException("Installed launcher is missing: " + target);
         string menu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "UtilityClient");
-        string[] folders = ShortcutDirectory == null
-                ? new string[] { menu, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) }
-                : new string[] { ShortcutDirectory };
+        // Start menu is unconditional; the desktop copy is opt-in. Folders order
+        // matters nowhere here, but the count does: with the box unticked exactly
+        // one shortcut is written, so an upgrade never plants an icon nobody asked for.
+        string[] folders = ShortcutDirectory != null
+                ? new string[] { ShortcutDirectory }
+                : DesktopShortcut
+                    ? new string[] { menu, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) }
+                    : new string[] { menu };
         foreach (string folder in folders) WindowsShortcuts.Create(target, "--root \"" + Root + "\"", folder, Root);
     }
 

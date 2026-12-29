@@ -154,6 +154,8 @@ public final class LogManager {
     private static volatile boolean silent;
     /** Read once at install: the shutdown hook must not load Gson or config classes. */
     private static volatile boolean wipeOnExit;
+    /** Set under WRITE_LOCK once the shutdown hook has begun; blocks later appends. */
+    private static volatile boolean stopped;
 
     /** Guarded by {@link #WRITE_LOCK}. */
     private static int writesSinceMaintain;
@@ -355,6 +357,7 @@ public final class LogManager {
             encoded = bounded.getBytes(StandardCharsets.UTF_8);
         }
         synchronized (WRITE_LOCK) {
+            if (stopped) return;
             try {
                 Files.createDirectories(logDir());
                 Path file = logFile();
@@ -599,18 +602,20 @@ public final class LogManager {
         }
 
         try { wipeOnExit = StealthConfig.get().wipeOnExit(); } catch (Throwable ignored) {}
-        if (!wipeOnExit) return;
-
-        try (DirectoryStream<Path> stream = Files.newDirectoryStream(logDir(), "*.log*")) {
-            for (Path file : stream) {
-                try {
-                    Files.deleteIfExists(file);
-                } catch (IOException ignored) {
-                    // Open handle or read-only: leave it.
+        synchronized (WRITE_LOCK) {
+            stopped = true;
+            if (!wipeOnExit) return;
+            try (DirectoryStream<Path> stream = Files.newDirectoryStream(logDir(), "*.log*")) {
+                for (Path file : stream) {
+                    try {
+                        Files.deleteIfExists(file);
+                    } catch (IOException ignored) {
+                        // Open handle or read-only: leave it.
+                    }
                 }
+            } catch (IOException ignored) {
+                // Directory already gone.
             }
-        } catch (IOException ignored) {
-            // Directory already gone.
         }
     }
 }

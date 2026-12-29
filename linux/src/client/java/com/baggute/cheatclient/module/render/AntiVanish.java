@@ -156,7 +156,8 @@ public final class AntiVanish extends Module {
             Player live = findPlayer(mc, entry.getKey());
             if (live == null) continue;
             Ghost old = entry.getValue();
-            entry.setValue(new Ghost(old.name(), live.position(), tick));
+            // Keep the detection timestamp so the timeout still expires this ghost.
+            entry.setValue(new Ghost(old.name(), live.position(), old.goneAtTick()));
         }
 
         if (++expiryTimer >= 20) {

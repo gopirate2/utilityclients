@@ -11,18 +11,30 @@ public final class ThemeShareChecks {
     public static void run() throws Exception {
         Appearance original=new Appearance();original.palette.set("Cyberpunk");original.style.set("Glass");original.themeName.set("Community Rose");original.author.set("Theme creator");
         original.opacity.set(.72);original.radius.set(11);original.borderWidth.set(3);original.hover.set(.32);
+        original.customDetailColors.set(true);original.header.set(0xFF231B35);original.sidebar.set(0xFF120A1F);original.input.set(0xFF281641);original.selection.set(0xFFD89AFF);original.track.set(0xFF4A355D);
+        original.controlRadius.set(4);original.controlBorderWidth.set(0);original.backdrop.set(.36);original.accentMotion.set(.2);original.textShadow.set(true);
         var theme=ThemeStore.capture(original);String code=ThemeStore.encode(theme);
         require(code.length()<2000,"share code fits a normal Discord message");
         require(ThemeStore.decode(code).equals(theme),"theme code retains colors and advanced controls");
+        require(code.startsWith(ThemeStore.EXTENDED_PREFIX),"extended controls use versioned share codes");
         require(ThemeStore.decode(ThemeStore.json(theme).toString()).equals(theme),"editable JSON roundtrip");
         Appearance target=new Appearance();ThemeStore.apply(theme,target);
         require(ThemeStore.capture(target).equals(theme),"applied shared theme has exact appearance and metadata");
+        var legacyJson=ThemeStore.json(theme);legacyJson.addProperty("format",1);legacyJson.remove("details");
+        for(String key:List.of("header","sidebar","input","selection","track"))legacyJson.getAsJsonObject("colors").remove(key);
+        String legacyCode=ThemeStore.PREFIX+Base64.getUrlEncoder().withoutPadding().encodeToString(legacyJson.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var importedLegacy=ThemeStore.decode(legacyCode);
+        require(importedLegacy.palette().background()==theme.palette().background()&&importedLegacy.palette().style().equals(theme.palette().style()),"old theme codes preserve original palette and style");
+        require(importedLegacy.palette().details().controlRadius()==2&&importedLegacy.palette().details().controlBorderWidth()==1&&!importedLegacy.palette().details().textShadow(),"old themes receive compact controls and unshadowed text");
         Appearance legacy=new Appearance();legacy.palette.set("Custom");legacy.background.set(0xFFF0F0F0);legacy.text.set(0xFF101010);
         require(ThemePalette.resolve(legacy).panel()==ThemePalette.blend(legacy.background.get(),legacy.text.get(),.06f),"older custom profiles keep their derived panel colors");
         for(String field:List.of("format","opacity","radius","borderWidth","hover")) {
             var bad=ThemeStore.json(theme);bad.addProperty(field,field.equals("radius")?2.5:100);reject(bad.toString());
         }
         var bad=ThemeStore.json(theme);bad.addProperty("style","RemoteScript");reject(bad.toString());
+        bad=ThemeStore.json(theme);bad.getAsJsonObject("details").addProperty("controlBorderWidth",2);reject(bad.toString());
+        bad=ThemeStore.json(theme);bad.getAsJsonObject("details").addProperty("controlRadius",8);reject(bad.toString());
+        bad=ThemeStore.json(theme);bad.getAsJsonObject("details").addProperty("textShadow","yes");reject(bad.toString());
         bad=ThemeStore.json(theme);bad.addProperty("modules","not theme data");reject(bad.toString());
         bad=ThemeStore.json(theme);bad.getAsJsonObject("colors").addProperty("accent","javascript:alert(1)");reject(bad.toString());
         bad=ThemeStore.json(theme);bad.getAsJsonObject("colors").remove("panel");reject(bad.toString());

@@ -171,8 +171,12 @@ public final class AutoPot extends Module {
 
     /** Drops the sequence and puts the original slot back when it is safe to swap. */
     private void abort(Minecraft mc) {
-        if (oldSlot >= 0 && mc.player == owner && owner != null && phase != Phase.SELECT
-                && owner.getInventory().getSelectedSlot() == potionSlot) Stealth.restoreSlot(mc, oldSlot);
+        // Ownership is the selected slot, not the phase: SELECT can already have sent
+        // the swap packet when the item check fails, and leaving the potion selected
+        // was an abort-path leak.
+        if (oldSlot >= 0 && potionSlot >= 0 && potionSlot != oldSlot && mc.player == owner
+                && owner != null && owner.getInventory().getSelectedSlot() == potionSlot)
+            Stealth.restoreSlot(mc, oldSlot);
         owner = null;
         oldSlot = -1;
         phase = Phase.IDLE;

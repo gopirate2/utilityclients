@@ -221,7 +221,13 @@ public final class AimPipeline {
      * the deltas were finer than any mouse could produce.
      */
     public static float mouseGcd(Minecraft mc) {
-        double sensitivity = mc.options.sensitivity().get();
+        // Options are null/uninitialised very early in startup and in headless
+        // harnesses. Vanilla's default sensitivity keeps the quantiser usable.
+        double sensitivity = 0.5;
+        try {
+            if (mc != null && mc.options != null && mc.options.sensitivity() != null)
+                sensitivity = mc.options.sensitivity().get();
+        } catch (RuntimeException ignored) { }
         double f = sensitivity * 0.6 + 0.2;
         return (float) (f * f * f * 1.2);
     }
@@ -269,6 +275,9 @@ public final class AimPipeline {
         if (mc.player.isInWater()) return false;
         if (mc.player.onClimbable()) return false;
         if (mc.player.isPassenger()) return false;
+        // Vanilla disables critical hits while sprinting; allowing the helper
+        // to return true here made Triggerbot fire non-crit "smart crits".
+        if (mc.player.isSprinting()) return false;
         if (mc.player.getDeltaMovement().y >= 0) return false;
         return mc.player.fallDistance > 0.0f;
     }

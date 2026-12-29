@@ -92,7 +92,14 @@ public final class GameplayHooks {
         var manager = UtilityClient.moduleManager;
         return (manager.getByName("AutoMace") instanceof com.baggute.cheatclient.module.combat.AutoMace mace && mace.ownsClick(mc))
                 || (manager.getByName("AutoBreachSwap") instanceof com.baggute.cheatclient.module.combat.AutoBreachSwap breach && breach.ownsClick(mc))
-                || (manager.getByName("AutoStunSlam") instanceof com.baggute.cheatclient.module.combat.AutoStunSlam stun && stun.ownsClick(mc));
+                || (manager.getByName("AutoStunSlam") instanceof com.baggute.cheatclient.module.combat.AutoStunSlam stun && stun.ownsClick(mc))
+                || (manager.getByName("AutoClicker") instanceof com.baggute.cheatclient.module.combat.AutoClicker clicker && clicker.ownsAttack(mc));
+    }
+    /** Right-click counterpart for vanilla's startUseItem, which blockClick does not cover. */
+    public static boolean blockUse(Object game) {
+        if (UtilityClient.isUnloaded() || !(game instanceof Minecraft mc) || UtilityClient.moduleManager == null) return false;
+        return UtilityClient.moduleManager.getByName("AutoClicker") instanceof com.baggute.cheatclient.module.combat.AutoClicker clicker
+                && clicker.ownsUse(mc);
     }
     public static double entityRange(double vanilla, Object player) {
         return player instanceof Player p ? com.baggute.cheatclient.module.combat.Reach.effectiveRange(vanilla, p) : vanilla;

@@ -87,7 +87,11 @@ internal static partial class Bootstrapper {
         HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase); long total = 0;
         if (archive.Entries.Count > 25000) throw new InvalidDataException("Too many package members");
         foreach (ZipArchiveEntry entry in archive.Entries) {
-            string name = entry.FullName.TrimEnd('/');
+            // .NET Framework reports ZIP names with the platform separator, so a payload
+            // that stores "runtime/bin/java.exe" arrives here as "runtime\bin\java.exe".
+            // Fold to the archive separator before the path rules, otherwise every nested
+            // member trips the backslash guard and a valid package is refused.
+            string name = entry.FullName.Replace('\\', '/').TrimEnd('/');
             SafeMember(Path.GetTempPath(), name);
             if (!names.Add(name)) throw new InvalidDataException("Duplicate package member: " + name);
             int kind = (entry.ExternalAttributes >> 16) & 0xf000;

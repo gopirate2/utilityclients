@@ -39,13 +39,20 @@ public class ESP extends Module {
         addSetting(tracerColor);
     }
 
-    public Set<String> getEntityFilter() {
+    private String cachedFilter;
+    private Set<String> cachedEntities;
+
+    public synchronized Set<String> getEntityFilter() {
+        String filter = entityFilter.get();
+        if (filter.equals(cachedFilter) && cachedEntities != null) return cachedEntities;
         Set<String> out = new HashSet<>();
-        for (String part : entityFilter.get().split(",")) {
+        for (String part : filter.split(",")) {
             String t = part.trim();
             if (!t.isEmpty()) out.add(t);
         }
-        return out;
+        cachedFilter = filter;
+        cachedEntities = Set.copyOf(out);
+        return cachedEntities;
     }
 
     public StringSetting getEntityFilterSetting() { return entityFilter; }

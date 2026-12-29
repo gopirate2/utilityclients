@@ -17,8 +17,8 @@ public final class Zoom extends Module {
     private double notches, multiplier=1;
     private long lastFrame;
     public Zoom(){super("Zoom","Smooth zoom with scroll adjustment and proportional mouse sensitivity.",Category.PLAYER);addSetting(minFov);addSetting(step);addSetting(hideHand);addSetting(scrollNotches);addSetting(transition);}
-    @Override protected void onEnable(){notches=scrollNotches.get();lastFrame=0;}
-    @Override protected void onDisable(){notches=0;}
+    @Override protected void onEnable(){notches=scrollNotches.get();multiplier=1;lastFrame=0;}
+    @Override protected void onDisable(){notches=0;multiplier=1;lastFrame=0;}
     public boolean onScroll(double amount){
         if(!isEnabled()||!Double.isFinite(amount)||amount==0)return false;
         notches=Math.max(0,Math.min(20,notches+amount)); return true;

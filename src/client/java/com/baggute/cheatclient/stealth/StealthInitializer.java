@@ -261,8 +261,7 @@ public final class StealthInitializer {
         if (!ours) {
             // Nothing of ours is in force. The read is only used to report the state;
             // an exclusion that belongs to another path is left alone.
-            if (live != -1 && live != CaptureGuard.WDA_NONE && !ScreenBypass.gameExclusionRequested()
-                    && !startup) {
+            if (live != -1 && live != CaptureGuard.WDA_NONE && !ScreenBypass.gameExclusionRequested()) {
                 // Not ours and not ScreenBypass: a leftover from a previous run. It is
                 // still a window the recorder cannot see, and the module is off, so it
                 // goes. Read-back decides, not a cached flag.
@@ -275,8 +274,12 @@ public final class StealthInitializer {
             return;
         }
 
-        boolean released = ScreenBypass.gameExclusionRequested()
-                || CaptureGuard.release(hwnd);
+        if (ScreenBypass.gameExclusionRequested()) {
+            // A menu-open exclusion belongs to ScreenBypass right now: leave it and
+            // our ownership state alone so the release happens once it lets go.
+            return;
+        }
+        boolean released = CaptureGuard.release(hwnd);
         StealthConfig.get().setAffinityState(false, 0L);
         applied = false;
         if (released && !restoreLogged) {

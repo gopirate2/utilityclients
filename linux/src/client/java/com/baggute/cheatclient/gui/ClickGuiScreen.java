@@ -553,7 +553,7 @@ public class ClickGuiScreen extends Screen {
 
         // Backdrop is drawn unscaled so it reaches the window edges whatever the
         // sheet scale ends up being.
-        g.fill(0, 0, this.width, this.height, ThemePalette.current().style().equals("Glass") ? 0x66060606 : 0xC8060606);
+        g.fill(0,0,this.width,this.height,((int)Math.round(ThemePalette.current().details().backdrop()*255)<<24)|0x060606);
 
         int mx = (int) Math.round(designX(mouseX));
         int my = (int) Math.round(designY(mouseY));
@@ -571,14 +571,14 @@ public class ClickGuiScreen extends Screen {
 
     private void drawSheet(GuiGraphicsExtractor g, int mx, int my) {
         // Shell: graphite body with a single hairline.
-        UiRenderer.fill(g, x, y, W, H, UiRenderer.GRAPHITE);
-        UiRenderer.outline(g, x, y, W, H, UiRenderer.BORDER);
+        UiRenderer.window(g,x,y,W,H,UiRenderer.GRAPHITE);
 
         drawHeader(g, mx, my);
         drawPills(g, mx, my);
 
         // Three columns of equal tone; only the hairlines between them separate.
-        UiRenderer.fill(g, x + 1, bodyTop(), W - 2, bodyBottom() - bodyTop(), UiRenderer.PANEL);
+        UiRenderer.surface(g, x + 1, bodyTop(), W - 2, bodyBottom() - bodyTop(), UiRenderer.PANEL);
+        UiRenderer.surface(g,x+1,bodyTop(),SIDEBAR_W-1,bodyBottom()-bodyTop(),UiRenderer.SIDEBAR);
         UiRenderer.vLine(g, centreLeft(), bodyTop(), bodyBottom() - bodyTop(), UiRenderer.BORDER);
         UiRenderer.vLine(g, settingsLeft(), bodyTop(), bodyBottom() - bodyTop(), UiRenderer.BORDER);
 
@@ -591,7 +591,7 @@ public class ClickGuiScreen extends Screen {
     // ---- header ----
 
     private void drawHeader(GuiGraphicsExtractor g, int mx, int my) {
-        UiRenderer.fill(g, x + 1, headerTop(), W - 2, HEADER_H, UiRenderer.STRIP);
+        UiRenderer.surface(g, x + 1, headerTop(), W - 2, HEADER_H, UiRenderer.STRIP);
         UiRenderer.hLine(g, x + 1, headerTop() + HEADER_H - 1, W - 2, UiRenderer.BORDER);
 
         // Brand tile: a 12x12 accent square with the initial cut out of it.
@@ -619,7 +619,7 @@ public class ClickGuiScreen extends Screen {
         int sh = searchH();
         boolean hover = inRect(mx, my, sx, sy, sw, sh);
 
-        UiRenderer.fill(g, sx, sy, sw, sh, searchFocused ? UiRenderer.INPUT : UiRenderer.RECESS);
+        UiRenderer.control(g, sx, sy, sw, sh, searchFocused ? UiRenderer.INPUT : UiRenderer.RECESS);
         UiRenderer.outline(g, sx, sy, sw, sh,
                 searchFocused ? UiRenderer.ACCENT : (hover ? UiRenderer.SWATCH : UiRenderer.BORDER));
 
@@ -681,7 +681,7 @@ public class ClickGuiScreen extends Screen {
 
     private void drawPills(GuiGraphicsExtractor g, int mx, int my) {
         int top = pillTop();
-        UiRenderer.fill(g, x + 1, top, W - 2, PILL_H, UiRenderer.STRIP);
+        UiRenderer.surface(g, x + 1, top, W - 2, PILL_H, UiRenderer.STRIP);
         UiRenderer.hLine(g, x + 1, top + PILL_H - 1, W - 2, UiRenderer.BORDER);
 
         // A live search outranks the pills: the list is every module on the client
@@ -943,7 +943,7 @@ public class ClickGuiScreen extends Screen {
     }
 
     private void drawCentreHeader(GuiGraphicsExtractor g, int left, int w, String right) {
-        UiRenderer.fill(g, left + 1, contentTop(), w - 1, 24, UiRenderer.PANEL);
+        UiRenderer.surface(g, left + 1, contentTop(), w - 1, 24, UiRenderer.PANEL);
         UiRenderer.textLeft(g, this.font, centreTitle(), left + 12, contentTop() + 8, UiRenderer.TEXT);
         if (right != null && !right.isEmpty()) {
             UiRenderer.textRight(g, this.font, right, left + w - 12, contentTop() + 8, UiRenderer.TEXT_MUTED);
@@ -957,7 +957,7 @@ public class ClickGuiScreen extends Screen {
 
         // Column header.
         int colY = contentTop() + 24;
-        UiRenderer.fill(g, left + 1, colY, w - 1, COLUMN_H, UiRenderer.STRIP);
+        UiRenderer.surface(g, left + 1, colY, w - 1, COLUMN_H, UiRenderer.STRIP);
         int ty = textY(colY, COLUMN_H);
         UiRenderer.textLeft(g, this.font, "ON", left + 12, ty, UiRenderer.TEXT_GHOST);
         UiRenderer.textLeft(g, this.font, "MODULE", left + 32, ty, UiRenderer.TEXT_GHOST);
@@ -1398,7 +1398,7 @@ public class ClickGuiScreen extends Screen {
         int left = settingsLeft();
 
         // Header strip.
-        UiRenderer.fill(g, left + 1, contentTop(), SETTINGS_W - 1, 24, UiRenderer.PANEL);
+        UiRenderer.surface(g, left + 1, contentTop(), SETTINGS_W - 1, 24, UiRenderer.PANEL);
         String title = selectedModule == null
                 ? "SETTINGS"
                 : UiRenderer.trim(this.font, selectedModule.getName(), SETTINGS_W - 80);
@@ -1666,7 +1666,7 @@ public class ClickGuiScreen extends Screen {
 
     private void drawFooter(GuiGraphicsExtractor g, int mx, int my) {
         int top = footerTop();
-        UiRenderer.fill(g, x + 1, top, W - 2, FOOTER_H, UiRenderer.STRIP);
+        UiRenderer.surface(g, x + 1, top, W - 2, FOOTER_H, UiRenderer.STRIP);
         UiRenderer.hLine(g, x + 1, top, W - 2, UiRenderer.BORDER);
 
         int ty = top + 9;
@@ -2649,6 +2649,14 @@ public class ClickGuiScreen extends Screen {
             return;
         }
         super.onClose();
+    }
+
+    @Override
+    public void removed() {
+        // Any path that swaps or clears the screen (hotkey toggle, another screen
+        // opening) ends the editing session here; persist before widgets are dropped.
+        UtilityClient.saveConfig();
+        super.removed();
     }
 
     @Override

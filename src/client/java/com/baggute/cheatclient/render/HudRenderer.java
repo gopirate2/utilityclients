@@ -2,6 +2,7 @@
 package com.baggute.cheatclient.render;
 
 import com.baggute.cheatclient.UtilityClient;
+import com.baggute.cheatclient.gui.ThemePalette;
 import com.baggute.cheatclient.module.Module;
 import com.baggute.cheatclient.module.misc.Hud;
 import com.baggute.cheatclient.module.misc.Notifications;
@@ -188,7 +189,7 @@ public final class HudRenderer {
                     g.pose().scale((float) widgetScale, (float) widgetScale);
 
                     if (hud.hasWidgetBackground(widget)) {
-                        g.fill(-2, -2, maxWidth + 4, lines.size() * 10 + 2, 0x80000000);
+                        drawPlate(g, maxWidth, lines.size() * 10);
                     }
 
                     int color = hud.getWidgetColor(widget);
@@ -215,6 +216,30 @@ public final class HudRenderer {
         } finally {
             g.pose().popMatrix();
         }
+    }
+
+    /**
+     * Widget backing plate: a panel-to-background wash, a hairline border and a
+     * two-pixel accent edge, all taken from the active palette. The old flat black
+     * rectangle read as a hole punched in the world; this reads as a surface.
+     *
+     * <p>Drawn in the caller's translated space, so the plate covers the block at
+     * (-4,-3) to (width+4, height+1) whatever the widget's position or scale.
+     */
+    private static void drawPlate(GuiGraphicsExtractor g, int width, int height) {
+        ThemePalette.Palette p = ThemePalette.current();
+        int left = -4, right = width + 4, top = -3, bottom = height + 1;
+        int rows = Math.max(1, bottom - top);
+        int alpha = 0xC8;
+        for (int row = 0; row < rows; row += 1) {
+            int shade = ThemePalette.blend(p.panel(), p.background(), (float) row / rows);
+            g.fill(left, top + row, right, top + row + 1, (alpha << 24) | (shade & 0xFFFFFF));
+        }
+        int edge = (alpha << 24) | (p.border() & 0xFFFFFF);
+        g.fill(left, top, right, top + 1, edge);
+        g.fill(left, bottom - 1, right, bottom, edge);
+        g.fill(right - 1, top, right, bottom, edge);
+        g.fill(left, top, left + 2, bottom, 0xFF000000 | (p.accent() & 0xFFFFFF));
     }
 
     /**

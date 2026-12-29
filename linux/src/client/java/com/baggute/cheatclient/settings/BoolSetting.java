@@ -42,7 +42,7 @@ public final class BoolSetting extends Setting {
 
     @Override
     public void fromJson(JsonElement element) {
-        if (element != null && element.isJsonPrimitive()) {
+        if (element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isBoolean()) {
             set(element.getAsBoolean());
         }
     }

@@ -53,8 +53,9 @@ public final class ApexImpl {
         final java.util.Set<java.util.UUID> answeredPearls = new java.util.HashSet<>();
         net.minecraft.client.player.LocalPlayer owner;
         net.minecraft.client.multiplayer.ClientLevel level;
-        BlockPos breaking, fluidPos;
+        BlockPos breaking, fluidPos, crystalBase;
         int placedTick, nextLavaTick, nextActionTick;
+        int elytraSlot = -1;
         boolean confirmedLava;
         ItemStack use;
         boolean sprint;
@@ -63,6 +64,9 @@ public final class ApexImpl {
         long sequence;
         float alienYaw, alienPitch;
         boolean alienRestore;
+        /** hitCrystal's owed return swap was refused last tick; retry before a new cycle. */
+        boolean pendingFinish;
+        int pendingFinishTicks;
     }
     private static Owned owned() { return OWNED.computeIfAbsent(activeEntry, k -> new Owned()); }
 
@@ -78,10 +82,18 @@ public final class ApexImpl {
             if (state.alienRestore) { mc.player.setYRot(state.alienYaw); mc.player.setXRot(state.alienPitch); }
             cleanupStep(name, "breaking", () -> cancelBreak(mc, state));
             if (state.use != null && mc.gameMode != null && mc.player.isUsingItem()
-                    && mc.player.getUseItem() == state.use) cleanupStep(name, "using item", () -> mc.gameMode.releaseUsingItem(mc.player));
+                    && mc.player.getUseItem() == state.use) cleanupStep(name, "using item", () -> Stealth.releaseUsingItem(mc));
             if (state.originalSlot >= 0 && mc.player.getInventory().getSelectedSlot() == state.selectedSlot)
                 cleanupStep(name, "slot", () -> Stealth.restoreSlot(mc, state.originalSlot));
-            if (state.sprint && mc.player.isSprinting()) cleanupStep(name, "sprint", () -> mc.player.setSprinting(false));
+            if (state.sprint)
+                cleanupStep(name, "sprint", () -> Stealth.setSprinting(mc, false));
+            if (state.elytraSlot >= 0
+                    && !ModuleUtils.matches(mc.player.getItemBySlot(EquipmentSlot.CHEST), "elytra")) {
+                int elytraSlot = state.elytraSlot;
+                if (ModuleUtils.matches(mc.player.getInventory().getItem(elytraSlot), "elytra"))
+                    cleanupStep(name, "elytra", () -> Stealth.swapSlot(mc, 6, elytraSlot,
+                            net.minecraft.world.inventory.ContainerInput.SWAP));
+            }
             if (name.equals("Snaptap")) {
                 for (net.minecraft.client.KeyMapping key : new net.minecraft.client.KeyMapping[]{
                         mc.options.keyUp, mc.options.keyDown, mc.options.keyLeft, mc.options.keyRight})
@@ -108,6 +120,9 @@ public final class ApexImpl {
         if (!Stealth.swapSlot(mc, slot)) return false;
         if (before != slot) {
             Owned state = owned();
+            // The player scrolled since the last module swap: their choice is the new
+            // original; never restore over it later.
+            if (state.originalSlot >= 0 && before != state.selectedSlot) state.originalSlot = state.selectedSlot = -1;
             if (state.originalSlot < 0) state.originalSlot = before;
             state.selectedSlot = slot;
         }
@@ -119,6 +134,25 @@ public final class ApexImpl {
         var result = Stealth.useItem(mc, InteractionHand.MAIN_HAND);
         if (mc.player.isUsingItem()) owned().use = mc.player.getUseItem();
         return result != null && result.consumesAction();
+    }
+
+    /**
+     * Placement.useOn/useOnSilent selects its helper item through ModuleUtils.select,
+     * which bypasses Apex slot ownership. Remember the pre-swap slot around every
+     * placement so finishOwned/cleanup can hand the hotbar back.
+     */
+    private static Placement.Result usePlacement(Minecraft mc, String itemName, BlockPos support, boolean silent) {
+        int before = mc.player.getInventory().getSelectedSlot();
+        Placement.Result result = silent ? Placement.useOnSilent(mc, itemName, support)
+                : Placement.useOn(mc, itemName, support);
+        int after = mc.player.getInventory().getSelectedSlot();
+        if (after != before) {
+            Owned state = owned();
+            if (state.originalSlot >= 0 && before != state.selectedSlot) state.originalSlot = state.selectedSlot = -1;
+            if (state.originalSlot < 0) state.originalSlot = before;
+            state.selectedSlot = after;
+        }
+        return result;
     }
 
     /** Entries that must keep ticking while their container screen is open. */
@@ -167,7 +201,7 @@ public final class ApexImpl {
             }
             if (state != null) cancelBreak(mc, state);
             if (state != null && state.use != null && mc.player.isUsingItem()
-                    && mc.player.getUseItem() == state.use) mc.gameMode.releaseUsingItem(mc.player);
+                    && mc.player.getUseItem() == state.use) Stealth.releaseUsingItem(mc);
             return;
         }
 
@@ -180,7 +214,7 @@ public final class ApexImpl {
                 // ---- combat ----
                 case "AlienWC" -> alienLaunch(mc, tick);
                 case "AutoAlienWC" -> autoAlien(mc, tick);
-                case "AutoElytra" -> elytraDrop(mc);
+                case "AutoElytra" -> elytraDrop(mc, tick);
                 case "BreachSwap" -> breachSwap(mc, tick);
                 case "ChompzaInstaCatch" -> instaCatch(mc, tick);
                 case "MaceDoubleTap" -> maceDoubleTap(mc, tick);
@@ -362,7 +396,8 @@ public final class ApexImpl {
         if (antiBot == null || !antiBot.isEnabled()) return false;
         String name = p.getName().getString();
         if (ApexSettings.flag(antiBot, "blankNames", true) && name.isBlank()) return true;
-        if (ApexSettings.flag(antiBot, "suspiciousPrefixes", true) && (name.startsWith("CIT-") || name.startsWith("Â§"))) return true;
+        if (ApexSettings.flag(antiBot, "suspiciousPrefixes", true)
+                && (name.startsWith("CIT-") || name.startsWith("§"))) return true;
         if (!ApexSettings.flag(antiBot, "duplicateNames", true)) return false;
         int same = 0;
         for (Entity e : Minecraft.getInstance().level.entitiesForRendering()) {
@@ -386,14 +421,19 @@ public final class ApexImpl {
         return mc.player.getMainHandItem().getItem().toString().toLowerCase().endsWith(suffix);
     }
 
-    /** Equips the first hotbar tool whose registry path ends with `suffix`. */
+    /** Equips the fastest-destroying matching tool in the hotbar. */
     private static void selectTool(Minecraft mc, String suffix) {
+        if (mc.level == null || !(mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit)) return;
+        var state = mc.level.getBlockState(hit.getBlockPos());
+        int bestSlot = -1;
+        float bestSpeed = 1.0f;
         for (int i = 0; i < 9; i++) {
-            if (mc.player.getInventory().getItem(i).getItem().toString().toLowerCase().endsWith(suffix)) {
-                selectSlot(mc, i);
-                return;
-            }
+            ItemStack stack = mc.player.getInventory().getItem(i);
+            if (!stack.getItem().toString().toLowerCase().endsWith(suffix)) continue;
+            float speed = stack.getDestroySpeed(state);
+            if (speed > bestSpeed) { bestSpeed = speed; bestSlot = i; }
         }
+        if (bestSlot >= 0 && mc.player.getInventory().getSelectedSlot() != bestSlot) selectSlot(mc, bestSlot);
     }
 
     /**
@@ -413,9 +453,7 @@ public final class ApexImpl {
     }
 
     private static void sneeze(Minecraft mc) {
-        mc.player.connection.send(new ServerboundPlayerCommandPacket(
-                mc.player, ServerboundPlayerCommandPacket.Action.STOP_SPRINTING));
-        mc.player.setSprinting(false);
+        Stealth.setSprinting(mc, false);
     }
 
     private static boolean hasItem(Minecraft mc, String name) {
@@ -452,39 +490,86 @@ public final class ApexImpl {
             state.alienRestore = false;
             return;
         }
-        if (tick < state.nextActionTick || !mc.player.isFallFlying()
-                || !mc.player.getItemBySlot(EquipmentSlot.CHEST).is(net.minecraft.world.item.Items.ELYTRA)) return;
-        double vy = mc.player.getDeltaMovement().y;
-        if (vy > -number("minFallSpeed", 0.2)) return;
-        int slot = ModuleUtils.findHotbarItem(mc, "wind_charge");
-        if (slot < 0) return;
+        int selected = mc.player.getInventory().getSelectedSlot();
+        boolean oweSwap = state.originalSlot >= 0 && state.originalSlot != selected
+                && state.selectedSlot == selected;
+        boolean ready = tick >= state.nextActionTick && mc.player.isFallFlying()
+                && mc.player.getItemBySlot(EquipmentSlot.CHEST).is(net.minecraft.world.item.Items.ELYTRA)
+                && mc.player.getDeltaMovement().y <= -number("minFallSpeed", 0.2);
+        int slot = ready ? ModuleUtils.findHotbarItem(mc, "wind_charge") : -1;
+        if (slot < 0) {
+            // Preconditions failed after a swap tick: hand the hotbar back instead of
+            // stranding the wind charge in hand until module cleanup.
+            if (oweSwap) finishOwned(mc, state);
+            return;
+        }
         float yaw = mc.player.getYRot(), pitch = mc.player.getXRot();
-        int original = mc.player.getInventory().getSelectedSlot();
+        int original = selected;
+        boolean held = original == slot;
         var result = Stealth.useItemSelected(mc, InteractionHand.MAIN_HAND, slot, "wind_charge", yaw, 90);
         if (result != null && result.consumesAction()) {
             state.alienYaw = yaw; state.alienPitch = pitch; state.alienRestore = true;
             mc.player.setXRot(90);
-            if (state.originalSlot < 0) state.originalSlot = original;
-            state.selectedSlot = slot;
-            Stealth.restoreSlot(mc, original);
+            int back = state.originalSlot >= 0 && state.selectedSlot == slot
+                    ? state.originalSlot : original;
+            state.originalSlot = state.selectedSlot = -1;
+            // The carried-item swap is its own tick, so the return target is the
+            // slot remembered before that swap, not the charge slot we hold now.
+            Stealth.restoreSlot(mc, back);
             state.nextActionTick = tick + 10;
+        } else if (!held && mc.player.getInventory().getSelectedSlot() == slot) {
+            // Swap tick: the use packet is deferred to the next tick by the arbiter.
+            state.originalSlot = original;
+            state.selectedSlot = slot;
         }
     }
 
-    private static void elytraDrop(Minecraft mc) {
+    private static void elytraDrop(Minecraft mc, int tick) {
+        Owned st = owned();
+        // The elytra comes back as soon as AutoMace has landed its hit (its click
+        // ownership drops while its attack cooldown runs).
+        if (st.elytraSlot >= 0) {
+            if (!autoMaceReady(mc)) restoreElytra(mc, st);
+            return;
+        }
         Player t = target(mc, number("range", 4.0));
         if (t == null) return;
+        if (tick < st.nextActionTick) return;
         if (!mc.player.isFallFlying()) return;
+        if (!autoMaceReady(mc)) return;
         if (mc.player.containerMenu != mc.player.inventoryMenu) return;
         if (!ModuleUtils.matches(mc.player.getItemBySlot(EquipmentSlot.CHEST), "elytra")) return;
         for (int slot = 0; slot < 9; slot++) {
             ItemStack stack = mc.player.getInventory().getItem(slot);
             if (stack.isEmpty() || (!ModuleUtils.matches(stack, "elytra")
                     && stack.getItem().toString().contains("chestplate"))) {
-                Stealth.swapSlot(mc, 6, slot, net.minecraft.world.inventory.ContainerInput.SWAP);
+                if (Stealth.swapSlot(mc, 6, slot, net.minecraft.world.inventory.ContainerInput.SWAP)) {
+                    st.elytraSlot = slot;
+                    st.nextActionTick = tick + 10;
+                }
                 return; // wait for the equipment update before checking gliding again
             }
         }
+    }
+
+    /** True only while AutoMace is ready to land an actual hit. */
+    private static boolean autoMaceReady(Minecraft mc) {
+        Module mace = UtilityClient.moduleManager == null ? null
+                : UtilityClient.moduleManager.getByName("AutoMace");
+        return mace instanceof com.baggute.cheatclient.module.combat.AutoMace autoMace
+                && autoMace.isEnabled() && autoMace.ownsClick(mc);
+    }
+
+    private static void restoreElytra(Minecraft mc, Owned st) {
+        int slot = st.elytraSlot;
+        if (slot < 0 || slot > 8) { st.elytraSlot = -1; return; }
+        if (ModuleUtils.matches(mc.player.getItemBySlot(EquipmentSlot.CHEST), "elytra")
+                || !ModuleUtils.matches(mc.player.getInventory().getItem(slot), "elytra")) {
+            st.elytraSlot = -1;
+            return;
+        }
+        if (Stealth.swapSlot(mc, 6, slot, net.minecraft.world.inventory.ContainerInput.SWAP))
+            st.elytraSlot = -1;
     }
 
     private static int breachMace(Minecraft mc) {
@@ -633,32 +718,115 @@ public final class ApexImpl {
     }
 
     private static void hitCrystal(Minecraft mc, int tick) {
-        Player t = target(mc, number("range", 4.0));
-        if (t == null) return;
-        // The crystal volume must not contain an entity (EndCrystalItem refuses it),
-        // so the target's own feet block is never a valid base.
-        BlockPos spot = Placement.findCrystalBase(mc, t.blockPosition(), number("placementRadius", 2));
-        if (spot == null) return;
-
-        if (tick % 4 == 0 && Placement.useOn(mc, "obsidian", spot.below()) != Placement.Result.USED) return;
-        // The crystal must be used on the obsidian block itself: EndCrystalItem
-        // validates the clicked block is obsidian/bedrock, and spot.below() is dirt.
-        if (tick % 4 == 1 && Placement.useOn(mc, "end_crystal", spot) != Placement.Result.USED) return;
-        // The crystal entity is damaged by clicking it once it exists.
-        for (Entity e : mc.level.entitiesForRendering()) {
-            if (!e.getType().getDescriptionId().toLowerCase().contains("end_crystal")) continue;
-            if (e.distanceToSqr(mc.player) > 36) continue;
-            if (!rotate(mc, e.position())) return;
-            if (mc.player.getAttackStrengthScale(0.95f) >= 0.9f) {
-                Stealth.attack(mc, e);
+        Owned state = owned();
+        if (state.pendingFinish) {
+            // The swap back was owed from the last cycle and refused (usually because
+            // the attack marked that tick): retry it before starting anything new.
+            if (finishOwned(mc, state)) {
+                state.pendingFinish = false;
+                state.pendingFinishTicks = 0;
+            } else if (++state.pendingFinishTicks > 20) {
+                // The arbiter stayed blocked for a full second: hand the restore to
+                // Stealth's retry queue instead of parking the module forever.
+                Stealth.restoreSlot(mc, state.originalSlot);
+                state.crystalBase = null;
+                state.pendingFinish = false;
+                state.pendingFinishTicks = 0;
+                state.originalSlot = state.selectedSlot = -1;
+                state.phase = state.phaseTicks = 0;
             }
             return;
         }
+        Player t = target(mc, number("range", 4.0));
+        if (t == null) {
+            if (state.originalSlot >= 0 && !finishOwned(mc, state)) state.pendingFinish = true;
+            return;
+        }
+        // A base survived from the previous tick: the crystal this entry places on
+        // it is the only crystal it will ever attack.
+        if (state.crystalBase == null) {
+            BlockPos spot = Placement.findCrystalBase(mc, t.blockPosition(), number("placementRadius", 2));
+            if (spot == null) return;
+            state.crystalBase = spot.immutable();
+            state.phase = 0;
+            state.phaseTicks = 0;
+        }
+        BlockPos base = state.crystalBase;
+        if (state.phase == 0) {
+            if (!mc.level.getBlockState(base).canBeReplaced()) { state.crystalBase = null; endCrystalCycle(mc, state); return; }
+            Placement.Result result = usePlacement(mc, "obsidian", base.below(), false);
+            if (result == Placement.Result.WAITING) return;
+            if (result != Placement.Result.USED) { state.crystalBase = null; endCrystalCycle(mc, state); return; }
+            state.phase = 1;
+            state.phaseTicks = 0;
+            return;
+        }
+        if (state.phase == 1) {
+            if (!mc.level.getBlockState(base).is(net.minecraft.world.level.block.Blocks.OBSIDIAN)
+                    || !mc.level.getBlockState(base.above()).canBeReplaced()) {
+                state.crystalBase = null;
+                endCrystalCycle(mc, state);
+                return;
+            }
+            Placement.Result result = usePlacement(mc, "end_crystal", base, false);
+            if (result == Placement.Result.WAITING) return;
+            if (result != Placement.Result.USED) { state.crystalBase = null; endCrystalCycle(mc, state); return; }
+            state.phase = 2;
+            state.phaseTicks = 0;
+            return;
+        }
+        // Phase 2 is bounded whether or not the crystal exists: a crystal that stays
+        // out of reach, or a rotation/attack the arbiter keeps refusing, must not
+        // retry forever. Drop the base and pick a fresh cycle after 20 ticks.
+        if (++state.phaseTicks > 20) {
+            state.crystalBase = null;
+            state.phase = 0;
+            state.phaseTicks = 0;
+            endCrystalCycle(mc, state);
+            return;
+        }
+        // EndCrystalItem spawns at the base centre one block up. Match only an alive
+        // crystal sitting in that exact cell; every other crystal nearby is ignored.
+        Vec3 centre = new Vec3(base.getX() + 0.5, base.getY() + 1.0, base.getZ() + 0.5);
+        Entity crystal = null;
+        double best = 0.25;
+        for (Entity e : mc.level.entitiesForRendering()) {
+            if (!e.isAlive() || !e.getType().getDescriptionId().toLowerCase().contains("end_crystal")) continue;
+            double d = e.position().distanceToSqr(centre);
+            if (d <= best) { best = d; crystal = e; }
+        }
+        if (crystal == null) {
+            return;
+        }
+        if (!Stealth.inEntityReach(mc.player, crystal)) {
+            state.crystalBase = null;
+            state.phase = 0;
+            state.phaseTicks = 0;
+            endCrystalCycle(mc, state);
+            return;
+        }
+        if (!Stealth.strengthReady(mc.player)) return;
+        if (!rotate(mc, crystal.position())) return;
+        // Stealth.attack enforces the 0.95 charge floor, reach and packet phase.
+        if (Stealth.attack(mc, crystal)) {
+            state.crystalBase = null;
+            state.phase = 0;
+            state.phaseTicks = 0;
+            endCrystalCycle(mc, state);
+        }
+    }
+
+    /** Ends a hitCrystal cycle; a refused return swap is retried on the following tick. */
+    private static void endCrystalCycle(Minecraft mc, Owned state) {
+        if (!finishOwned(mc, state)) { state.pendingFinish = true; state.pendingFinishTicks = 0; }
     }
 
     private static void safeAnchor(Minecraft mc, int tick) {
         Player t = target(mc, number("range", 4.0));
         if (t == null) return;
+        // A charged anchor in the Nether only sets spawn; it never detonates
+        // and keeps its charge, so use-on-block every tick would loop forever.
+        if (mc.level.dimension() == net.minecraft.world.level.Level.NETHER) return;
 
         // Charge the anchor already standing near the target; findSpot only ever
         // returns empty cells, so the old "already there" test was unreachable and
@@ -666,14 +834,14 @@ public final class ApexImpl {
         BlockPos anchor = Placement.findAnchor(mc, t.blockPosition(), integer("searchRadius", 2));
         if (anchor == null) {
             BlockPos spot = Placement.findSpot(mc, t.blockPosition(), integer("searchRadius", 2));
-            if (spot != null) Placement.useOn(mc, "respawn_anchor", spot.below());
+            if (spot != null) usePlacement(mc, "respawn_anchor", spot.below(), false);
             return;
         }
 
         int charge = mc.level.getBlockState(anchor)
                 .getValue(net.minecraft.world.level.block.RespawnAnchorBlock.CHARGE);
         if (charge < integer("charges", 4)) {
-            if (tick % integer("chargeTicks", 8) == 0) Placement.useOn(mc, "glowstone", anchor);
+            if (tick % integer("chargeTicks", 8) == 0) usePlacement(mc, "glowstone", anchor, false);
             return;
         }
 
@@ -702,12 +870,25 @@ public final class ApexImpl {
     }
 
     private static void fastCart(Minecraft mc, int tick) {
-        // Waits for a rail to be placed under the crosshair, then drops the cart.
-        if (!(mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit)) return;
-        BlockPos pos = hit.getBlockPos();
-        if (!mc.level.getBlockState(pos).getBlock().toString().contains("rail")) return;
-        if (!due(tick, 2)) return;
-        Placement.useOnSilent(mc, "tnt_minecart", pos);
+        Owned state = owned();
+        if (state.phase == 1) { finishOwned(mc, state); return; }
+        // A WAITING result spent the last tick on the carried-item swap; keep
+        // retrying the placement on the next tick rather than waiting out due().
+        boolean pendingSwap = state.originalSlot >= 0
+                && mc.player.getInventory().getSelectedSlot() == state.selectedSlot;
+        if (!pendingSwap && !due(tick, 2)) return;
+        BlockPos pos = mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit
+                ? hit.getBlockPos() : null;
+        if (pos == null || !mc.level.getBlockState(pos).getBlock().toString().contains("rail")) {
+            if (pendingSwap) { state.phase = 1; finishOwned(mc, state); }
+            return;
+        }
+        Placement.Result result = usePlacement(mc, "tnt_minecart", pos, true);
+        if (result == Placement.Result.WAITING) return;
+        // USED, FAILED, OUT_OF_RANGE or MISSING: this rail is finished, so hand
+        // the original slot back on the next legal tick.
+        state.phase = 1;
+        finishOwned(mc, state);
     }
 
     private static void pearlCatch(Minecraft mc, int tick) {
@@ -769,6 +950,9 @@ public final class ApexImpl {
 
     private static void swordHit(Minecraft mc, int tick) {
         if (!mc.options.keyAttack.isDown()) return;
+        if (!(mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit)
+                || !(hit.getEntity() instanceof LivingEntity living)
+                || !Stealth.validTarget(mc.player, living)) return;
         if (!due(tick, 2)) return;
         select(mc, "sword");
     }
@@ -816,9 +1000,9 @@ public final class ApexImpl {
         if (flag("pauseUsingItem", false) && mc.player.isUsingItem()) return;
         if (!mc.player.isSprinting() && !mc.player.isCrouching()) {
             owned().sprint = true;
-            mc.player.setSprinting(true);
-            mc.player.connection.send(new ServerboundPlayerCommandPacket(
-                    mc.player, ServerboundPlayerCommandPacket.Action.START_SPRINTING));
+            // Idempotent vanilla command sender: avoids the duplicate
+            // START_SPRINTING packet the manual set+send produced.
+            Stealth.setSprinting(mc, true);
         }
     }
 
@@ -841,6 +1025,7 @@ public final class ApexImpl {
 
     private static void spearAssist(Minecraft mc) {
         if (!mc.player.isUsingItem()) return;
+        if (!ModuleUtils.matches(mc.player.getUseItem(), "spear")) return;
         Player t = target(mc, number("range", 20.0));
         if (t == null) return;
         rotate(mc, t.position().add(0, t.getBbHeight() * 0.6, 0));
@@ -940,7 +1125,7 @@ public final class ApexImpl {
                 net.minecraft.world.level.ClipContext.Block.OUTLINE,
                 net.minecraft.world.level.ClipContext.Fluid.NONE, mc.player));
         if (hit.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK || !hit.getBlockPos().equals(web)
-                || eye.distanceTo(hit.getLocation()) > Stealth.blockReachLimit(mc.player) + 0.5) {
+                || eye.distanceTo(hit.getLocation()) > Stealth.blockReachLimit(mc.player)) {
             cancelBreak(mc, state); return;
         }
         if (!Stealth.canInteract(mc)) return;
@@ -974,7 +1159,25 @@ public final class ApexImpl {
         int slot = ModuleUtils.findHotbarItem(mc, stack -> apple
                 ? stack.is(net.minecraft.world.item.Items.GOLDEN_APPLE) || stack.is(net.minecraft.world.item.Items.ENCHANTED_GOLDEN_APPLE)
                 : com.baggute.cheatclient.util.HealPotions.delivery(stack) != com.baggute.cheatclient.util.HealPotions.Delivery.NONE);
-        if (slot < 0) { restoreHealSlot(mc, state); return; }
+        if (slot < 0) {
+            // Fall back to the main inventory: the description promises the
+            // hotbar is checked first and the inventory second.
+            int source = -1;
+            for (int menuSlot = 9; menuSlot < 36; menuSlot++) {
+                ItemStack stack = mc.player.containerMenu.getSlot(menuSlot).getItem();
+                if (stack.isEmpty()) continue;
+                boolean match = apple
+                        ? stack.is(net.minecraft.world.item.Items.GOLDEN_APPLE)
+                            || stack.is(net.minecraft.world.item.Items.ENCHANTED_GOLDEN_APPLE)
+                        : com.baggute.cheatclient.util.HealPotions.delivery(stack)
+                            != com.baggute.cheatclient.util.HealPotions.Delivery.NONE;
+                if (match) { source = menuSlot; break; }
+            }
+            if (source < 0) { restoreHealSlot(mc, state); return; }
+            Stealth.swapSlot(mc, source, mc.player.getInventory().getSelectedSlot(),
+                    net.minecraft.world.inventory.ContainerInput.SWAP);
+            return;
+        }
         if (mc.player.getInventory().getSelectedSlot() != slot) { selectSlot(mc, slot); return; }
         var delivery = com.baggute.cheatclient.util.HealPotions.delivery(mc.player.getMainHandItem());
         boolean consumed;
@@ -998,7 +1201,7 @@ public final class ApexImpl {
             return;
         }
         if (mc.player.getTicksUsingItem() >= integer("chargeTicks", 3)) {
-            mc.gameMode.releaseUsingItem(mc.player);
+            if (!Stealth.releaseUsingItem(mc)) return;
             mc.player.swing(InteractionHand.MAIN_HAND);
         }
     }
@@ -1032,9 +1235,19 @@ public final class ApexImpl {
     private static void plateWeb(Minecraft mc, int tick) {
         Player t = target(mc, number("range", 4.0));
         if (t == null) return;
-        if (!due(tick, 10)) return;
-        // Web the block the target is standing in (click the ground below it).
-        Placement.useOn(mc, "cobweb", t.blockPosition().below());
+        BlockPos feet = t.blockPosition();
+        boolean plate = mc.level.getBlockState(feet).getBlock()
+                instanceof net.minecraft.world.level.block.PressurePlateBlock;
+        BlockPos webCell = feet.above();
+        if (!plate) return;
+        if (mc.level.getBlockState(webCell).is(net.minecraft.world.level.block.Blocks.COBWEB)
+                || !mc.level.getBlockState(webCell).canBeReplaced()) return;
+        Owned state = owned();
+        if (state.phase != 1 && !due(tick, integer("intervalTicks", 10))) return;
+        // Placement fills support.above(): webCell.below() is the target's feet,
+        // so the cobweb lands in the head cell, not at the feet.
+        Placement.Result result = usePlacement(mc, "cobweb", webCell.below(), true);
+        state.phase = result == Placement.Result.WAITING ? 1 : 0;
     }
 
     // ---- blatant bodies ----
@@ -1155,15 +1368,38 @@ public final class ApexImpl {
     }
 
     private static void maceShieldDrain(Minecraft mc, int tick) {
-        Player t = target(mc, number("range", 4.2));
-        if (t == null) return;
-        if (flag("requireFalling", true) && !falling(mc)) return;
+        Owned state = owned();
+        Player t = blockingTarget(mc, number("range", 4.2));
+        if (t == null || (flag("requireFalling", true) && !falling(mc))) {
+            // No draining to do: give the pre-mace slot back while the module stays on.
+            if (state.originalSlot >= 0) finishOwned(mc, state);
+            return;
+        }
         if (!select(mc, "mace")) return;
+        // Wait for a real swing before spending a tick on the rotation; the mace's
+        // slow charge is what caps the hit rate, and an uncharged stream is exactly
+        // the early-swing pattern the arbiter exists to prevent.
+        if (!Stealth.strengthReady(mc.player)) return;
 
         if (!rotate(mc, t.position().add(0, t.getBbHeight() * 0.6, 0))) return;
         // One attack packet per tick, ever. The old pair sent two and the server
         // dropped the second, which read as a packet burst with no hit behind it.
         Stealth.attack(mc, t, true);
+    }
+
+    /** Nearest blocking player inside both the configured range and real reach. */
+    private static Player blockingTarget(Minecraft mc, double range) {
+        double limit = Math.min(range, Stealth.reachLimit(mc.player));
+        Player best = null;
+        double bestDist = limit * limit;
+        for (Entity entity : mc.level.entitiesForRendering()) {
+            if (!(entity instanceof Player p) || p == mc.player || p.getHealth() <= 0
+                    || !p.isBlocking() || com.baggute.cheatclient.friends.FriendsManager.isFriend(p)
+                    || isBot(p) || !Stealth.inEntityReach(mc.player, p)) continue;
+            double d = p.distanceToSqr(mc.player);
+            if (d < bestDist) { bestDist = d; best = p; }
+        }
+        return best;
     }
 
     private static void fastPlace(Minecraft mc, int tick) {

@@ -35,7 +35,7 @@ public final class NametagRenderer {
         if (tags == null || !tags.isEnabled()) return;
         // Friends get a label of their own even when the mob pass is off, so the
         // early out has to count them too.
-        if (!tags.showItems() && !tags.showMobs() && FriendsManager.size() == 0) return;
+        if (!tags.showItems() && !tags.showMobs() && FriendsManager.isEmpty()) return;
 
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null) return;

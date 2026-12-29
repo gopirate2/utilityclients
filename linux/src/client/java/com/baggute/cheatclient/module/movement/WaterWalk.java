@@ -6,6 +6,7 @@ import com.baggute.cheatclient.module.Category;
 import com.baggute.cheatclient.module.Module;
 import com.baggute.cheatclient.settings.BoolSetting;
 import com.baggute.cheatclient.settings.DoubleSetting;
+import com.baggute.cheatclient.util.Stealth;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
@@ -15,12 +16,13 @@ import net.minecraft.world.phys.Vec3;
 /**
  * Holds the player on the surface of water (and optionally lava).
  *
- * <p>The position is pinned to the fluid surface and vertical velocity is zeroed,
- * with {@code onGround} forced so vanilla does not apply gravity on the next tick.
- * The pin is skipped when the destination is occupied: the old version wrote the
- * surface Y unconditionally, so drifting under an overhang teleported the player
- * into a solid block and the server rubbed them back out — the classic "stuck and
- * shaking" water-walk bug.
+ * <p>The hold is a bounded vertical velocity nudge toward the fluid surface, not a
+ * per-tick position rewrite: {@code setPos} to the surface put an impossible
+ * teleport on the wire, and forcing {@code onGround} over open water was a plain
+ * spoof. Gravity, collisions and the ground flag stay vanilla; the surface acts as
+ * a landing support that arrests the fall and lifts a sinking player back up. The
+ * hold is skipped when the destination is occupied: drifting under an overhang
+ * must not push the player into a solid block.
  */
 public class WaterWalk extends Module {
 
@@ -29,10 +31,18 @@ public class WaterWalk extends Module {
     private static final double SOURCE_SURFACE = 0.8888;
     /** A jump larger than this is a teleport or a dimension change, not a bob. */
     private static final double MAX_SNAP = 1.5;
+    /** Largest upward correction per tick, below vanilla's 0.42 jump impulse. */
+    private static final double MAX_LIFT = 0.25;
+    /** Fraction of the remaining gap closed per tick while at or under the surface. */
+    private static final double LIFT_GAIN = 0.5;
 
     private final DoubleSetting hoverHeight;
     private final BoolSetting lavaToo;
     private final BoolSetting forceSprint;
+    /** Sprint was already issued for the current surface contact. */
+    private boolean sprintApplied;
+    /** This module issued the sprint command and still owns that sprint state. */
+    private boolean sprintOwned;
 
     public WaterWalk() {
         super("WaterWalk", "Walk on top of water.", Category.MOVEMENT);
@@ -48,39 +58,48 @@ public class WaterWalk extends Module {
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) return;
+        if (!mc.player.isSprinting()) sprintOwned = false;
 
         // A passenger's position belongs to the vehicle and creative flight has its
         // own physics; writing either one fights the game and desyncs the server.
-        if (mc.player.isPassenger() || mc.player.isSpectator()) return;
-        if (mc.player.getAbilities().flying) return;
+        if (mc.player.isPassenger() || mc.player.isSpectator()) { sprintApplied = false; return; }
+        if (mc.player.getAbilities().flying) { sprintApplied = false; return; }
 
         BlockPos fluid = fluidBlockUnder(mc);
-        if (fluid == null) return;
+        if (fluid == null) { sprintApplied = false; return; }
 
         double surfaceY = fluid.getY() + mc.level.getFluidState(fluid).getHeight(mc.level, fluid) + hoverHeight.get();
         Vec3 pos = mc.player.position();
-        if (Math.abs(pos.y - surfaceY) > MAX_SNAP) return; // teleport, not a bob
+        if (Math.abs(pos.y - surfaceY) > MAX_SNAP) { sprintApplied = false; return; } // teleport, not a bob
 
-        // Never pin into a block: an overhang above the water is solid at head
-        // height and the pin would put us inside it.
-        BlockPos surfaceCell = BlockPos.containing(pos.x, surfaceY + 0.05, pos.z);
-        BlockState surfaceState = mc.level.getBlockState(surfaceCell);
-        if (!surfaceState.getCollisionShape(mc.level, surfaceCell).isEmpty()) return;
+        // Never pin into a block: if the space the player would occupy at the target
+        // height is obstructed (a ceiling one cell above the water), skip the lift.
+        double rise = Math.max(0.0, surfaceY - pos.y);
+        var targetBox = mc.player.getBoundingBox().move(0, rise + 0.01, 0);
+        // Block-only: other entities overlapping the raised box must not stop the hold.
+        if (!mc.level.noBlockCollision(mc.player, targetBox)) { sprintApplied = false; return; }
 
-        if (pos.y != surfaceY) {
-            mc.player.setPos(pos.x, surfaceY, pos.z);
+        boolean held = pos.y <= surfaceY;
+        if (held) {
+            // At or under the surface: nudge upward with a bounded velocity so the
+            // vanilla step lands on the surface instead of us rewriting position.
+            double lift = Math.min(MAX_LIFT, (surfaceY - pos.y) * LIFT_GAIN);
+            Vec3 vel = mc.player.getDeltaMovement();
+            if (vel.y < lift) {
+                mc.player.setDeltaMovement(vel.x, lift, vel.z);
+            }
+            // The surface is the supporting ground here, so the fall is paid for.
+            mc.player.fallDistance = 0.0f;
         }
 
-        Vec3 vel = mc.player.getDeltaMovement();
-        if (vel.y != 0.0) {
-            mc.player.setDeltaMovement(vel.x, 0.0, vel.z);
-        }
-
-        mc.player.setOnGround(true);
-        mc.player.fallDistance = 0.0f;
-
-        if (forceSprint.get() && !mc.player.isSprinting() && !mc.player.isShiftKeyDown()) {
-            mc.player.setSprinting(true);
+        // One sprint command per contact, not a local setter call every tick.
+        if (held && forceSprint.get() && !mc.player.isShiftKeyDown()) {
+            if (!sprintApplied) {
+                sprintApplied = true;
+                if (!mc.player.isSprinting()) { Stealth.setSprinting(mc, true); sprintOwned = true; }
+            }
+        } else {
+            sprintApplied = false;
         }
     }
 
@@ -94,17 +113,26 @@ public class WaterWalk extends Module {
 
     private boolean isSource(Minecraft mc, BlockPos pos) {
         var fluidState = mc.level.getBlockState(pos).getFluidState();
-        if (fluidState.is(FluidTags.WATER)) return true;
-        return lavaToo.get() && fluidState.is(FluidTags.LAVA);
+        if (fluidState.is(FluidTags.WATER) || (lavaToo.get() && fluidState.is(FluidTags.LAVA)))
+            return fluidState.isSource();
+        return false;
     }
 
     @Override
     protected void onEnable() {
+        sprintApplied = false;
+        sprintOwned = false;
         UtilityClient.LOGGER.info("[WaterWalk] enabled");
     }
 
     @Override
     protected void onDisable() {
+        Minecraft mc = Minecraft.getInstance();
+        if (sprintOwned && mc != null && mc.player != null && mc.player.isSprinting()) {
+            try { Stealth.setSprinting(mc, false); } catch (Throwable ignored) { }
+        }
+        sprintApplied = false;
+        sprintOwned = false;
         UtilityClient.LOGGER.info("[WaterWalk] disabled");
     }
 }

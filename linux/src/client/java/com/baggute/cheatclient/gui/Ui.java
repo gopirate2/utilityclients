@@ -34,15 +34,19 @@ final class Ui {
     static int TRACK   = 0x22FFFFFF;
     static int SWATCH  = 0xFF2B3240;
     static int WASH    = 0x1429E0FF;
+    private static double accentMotion;
+    private static boolean textShadow;
 
     private Ui() {}
     static void applyTheme(ThemePalette.Palette p) {
-        BG = p.background(); HEADER = p.panel(); SIDEBAR = p.background(); BORDER = p.border();
-        SOFT = ROW_SEL = ThemePalette.blend(p.panel(), p.accent(), .08f);
+        BG = p.background(); HEADER = p.details().header(); SIDEBAR = p.details().sidebar(); BORDER = p.border();
+        SOFT = p.panel(); ROW_SEL = ThemePalette.blend(p.panel(),p.details().selection(),(float)p.hover());
         TEXT = p.text(); DIM = p.dim(); MUTED = ThemePalette.blend(p.panel(), p.text(), .46f);
         ACCENT = p.accent(); ACCENT2 = ThemePalette.blend(p.accent(), p.text(), .25f);
-        INPUT = p.background(); SWATCH = p.border(); WASH = 0x14000000 | (p.accent() & 0xFFFFFF);
+        INPUT = p.details().input(); TRACK=p.details().track(); HOVER=ROW_SEL; SWATCH = p.border(); WASH = ((int)Math.round(p.hover()*255)<<24) | (p.details().selection() & 0xFFFFFF);
+        accentMotion=p.details().accentMotion();textShadow=p.details().textShadow();
     }
+    static boolean textShadow(){return textShadow;}
 
     // ---- colour ----
 
@@ -76,7 +80,7 @@ final class Ui {
 
     /** Accent colour of the moment (cyan drifting toward violet). */
     static int accent() {
-        return mix(ACCENT, ACCENT2, 0.42f * pulse());
+        return mix(ACCENT, ACCENT2, (float)accentMotion * pulse());
     }
 
     static int accentFaded(float factor) {
@@ -161,7 +165,7 @@ final class Ui {
         }
         g.fill(x, y + r, x + w, y + h - r, color);
         for (int i = 0; i < r; i++) {
-            double dy = r - i;
+            double dy = r - i - .5;
             double halfWidth = Math.sqrt(Math.max(0.0, (double) r * r - dy * dy));
             int inset = (int) Math.ceil(r - halfWidth);
             g.fill(x + inset, y + i, x + w - inset, y + i + 1, color);
@@ -174,6 +178,21 @@ final class Ui {
                              int border, int fill) {
         roundedFill(g, x, y, w, h, radius, border);
         roundedFill(g, x + 1, y + 1, w - 2, h - 2, Math.max(0, radius - 1), fill);
+    }
+
+    static void roundedOutline(GuiGraphicsExtractor g,int x,int y,int w,int h,int radius,int thickness,int color) {
+        int border=Math.max(0,Math.min(thickness,Math.min(w,h)/2));if(border==0||w<=0||h<=0)return;
+        int r=Math.max(0,Math.min(radius,Math.min(w,h)/2)),innerRadius=Math.max(0,r-border);
+        for(int line=0;line<h;line++) {
+            int outer=inset(r,line,h);
+            if(line<border||line>=h-border)g.fill(x+outer,y+line,x+w-outer,y+line+1,color);
+            else{int inner=border+inset(innerRadius,line-border,h-2*border);
+                g.fill(x+outer,y+line,x+inner,y+line+1,color);g.fill(x+w-inner,y+line,x+w-outer,y+line+1,color);}
+        }
+    }
+    private static int inset(int radius,int line,int height) {
+        double edge=line<radius?radius-line-.5:line>=height-radius?line-(height-radius)+.5:0;
+        return edge<=0?0:(int)Math.ceil(radius-Math.sqrt(Math.max(0,radius*radius-edge*edge)));
     }
 
     /** Thin separator with rounded ends so it does not look cut with scissors. */

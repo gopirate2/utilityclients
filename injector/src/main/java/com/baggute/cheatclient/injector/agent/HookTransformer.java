@@ -85,8 +85,15 @@ final class HookTransformer implements ClassFileTransformer {
         try {
             ClassReader reader = new ClassReader(bytes);
             ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-            reader.accept(new Rewriter(writer, className), 0);
-            return writer.toByteArray();
+            Rewriter rewriter = new Rewriter(writer, className);
+            reader.accept(rewriter, 0);
+            byte[] rewritten = writer.toByteArray();
+            // Record success only after the rewritten bytes exist: marking a key in
+            // visitMethod meant a later ASM/ClassWriter failure left it reported as
+            // installed while the class kept its original bytecode.
+            installed.addAll(rewriter.pending);
+            for (String label : rewriter.labels) Relay.log("hook", "instrumented " + label);
+            return rewritten;
         } catch (Throwable failure) {
             warnOnce(className, "failed to rewrite " + className + ": " + failure);
             return null;
@@ -103,6 +110,10 @@ final class HookTransformer implements ClassFileTransformer {
     private final class Rewriter extends ClassVisitor {
 
         private final String internalName;
+        /** Hook keys matched in this pass; committed to installed only after success. */
+        final Set<String> pending = new LinkedHashSet<>();
+        /** Instrumented labels held until the rewritten bytes exist. */
+        final List<String> labels = new java.util.ArrayList<>();
 
         Rewriter(ClassVisitor delegate, String internalName) {
             super(Opcodes.ASM9, delegate);
@@ -121,7 +132,7 @@ final class HookTransformer implements ClassFileTransformer {
             }
 
             for (HookSpec spec : specs) {
-                if (spec.internalName().equals(internalName) && spec.matchesMethod(name)) installed.add(spec.key());
+                if (spec.internalName().equals(internalName) && spec.matchesMethod(name)) pending.add(spec.key());
             }
             String label = internalName.replace('/', '.') + "#" + name;
             return new MethodVisitor(Opcodes.ASM9, delegate) {
@@ -129,7 +140,7 @@ final class HookTransformer implements ClassFileTransformer {
                 @Override
                 public void visitCode() {
                     super.visitCode();
-                    Relay.log("hook", "instrumented " + label);
+                    labels.add(label);
                     emit("enter", label);
                 }
 

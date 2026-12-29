@@ -55,7 +55,12 @@ public class BlockESP extends Module {
         return out;
     }
 
-    public Set<Block> getBlockSet() {
+    private String cachedFilter;
+    private Set<Block> cachedBlocks;
+
+    public synchronized Set<Block> getBlockSet() {
+        String filter = blockFilter.get();
+        if (filter.equals(cachedFilter) && cachedBlocks != null) return cachedBlocks;
         Set<Block> out = new HashSet<>();
         for (String id : getBlockFilter()) {
             try {
@@ -69,7 +74,11 @@ public class BlockESP extends Module {
                 UtilityClient.LOGGER.warn("[BlockESP] failed to parse id: {} ({})", id, e.toString());
             }
         }
-        return out;
+        // Cached per filter text: callers on the render path must not re-parse the
+        // registry ids and re-log unknown-id warnings on every frame.
+        cachedFilter = filter;
+        cachedBlocks = Set.copyOf(out);
+        return cachedBlocks;
     }
 
     public StringSetting getBlockFilterSetting() { return blockFilter; }

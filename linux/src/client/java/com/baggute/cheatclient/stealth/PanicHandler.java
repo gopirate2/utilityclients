@@ -21,6 +21,7 @@ public final class PanicHandler {
 
     /** How long the default key must be held before it counts as a panic. */
     private static final long HOLD_MS = 500L;
+    private static final long HOLD_NANOS = HOLD_MS * 1_000_000L;
 
     private static boolean armed;
     private static long pressedAt;
@@ -59,7 +60,7 @@ public final class PanicHandler {
             }
             armed = true;
             holdFired = false;
-            pressedAt = System.currentTimeMillis();
+            pressedAt = System.nanoTime();
             return false;
         }
 
@@ -67,9 +68,11 @@ public final class PanicHandler {
             if (!armed || key != panicKey) return false;
             armed = false;
             if (holdFired) return false;
-            if (System.currentTimeMillis() - pressedAt >= HOLD_MS) {
+            if (System.nanoTime() - pressedAt >= HOLD_NANOS) {
                 fire();
-                return true;
+                // Do not consume the release: KeyMapping and vanilla must see it or
+                // the key would look held until the next release.
+                return false;
             }
             return false;
         }
@@ -80,10 +83,21 @@ public final class PanicHandler {
     /** Called from the tick loop: a hold fires without waiting for the release. */
     public static void tick() {
         if (!armed || holdFired) return;
-        if (System.currentTimeMillis() - pressedAt < HOLD_MS) return;
-        if (!isGuiKey(StealthConfig.get().panicKey())) return;
+        if (System.nanoTime() - pressedAt < HOLD_NANOS) return;
+        int panicKey = StealthConfig.get().panicKey();
+        if (!isGuiKey(panicKey)) return;
+        // A lost-focus hold may never deliver GLFW_RELEASE: do not fire for a key
+        // that is no longer physically down.
+        if (!isKeyDown(panicKey)) { armed = false; return; }
         holdFired = true;
         fire();
+    }
+
+    private static boolean isKeyDown(int key) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getWindow() == null) return false;
+        long handle = com.baggute.cheatclient.render.CaptureGuard.glfwHandle(mc.getWindow());
+        return handle != 0L && GLFW.glfwGetKey(handle, key) == GLFW.GLFW_PRESS;
     }
 
     private static boolean isGuiKey(int key) {
@@ -120,10 +134,12 @@ public final class PanicHandler {
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.gui != null) mc.gui.setScreen(null);
 
-        // Modules first, so nothing is drawing while the hook and the overlay come
-        // down. The reverse order leaves one frame where a module paints into a
-        // back buffer whose swap hook has already been removed.
-        com.baggute.cheatclient.UtilityClient.unload();
+        // Native hook and overlay first: if the native uninstall fails the client must
+        // stay alive (modules ticking, overlay owned) so the release key can retry.
+        // unload() marks the client inert and closes the overlay, which would block
+        // that retry. Same thread, so no tick runs between the two calls.
         ScreenBypass.releaseStealth();
+        if (!ScreenBypass.released()) return;
+        com.baggute.cheatclient.UtilityClient.unload();
     }
 }

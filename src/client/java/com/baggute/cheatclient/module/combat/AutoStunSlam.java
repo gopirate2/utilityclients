@@ -157,7 +157,11 @@ public class AutoStunSlam extends Module {
         int held = mc.player.getInventory().getSelectedSlot();
         int wanted = autoSwap.get() ? findSlot(mc, withAxe)
                 : ((withAxe && mc.player.getMainHandItem().getItem() instanceof AxeItem)
-                    || (!withAxe && mc.player.getMainHandItem().is(net.minecraft.world.item.Items.MACE)) ? held : -1);
+                    || (!withAxe && mc.player.getMainHandItem().is(net.minecraft.world.item.Items.MACE)) ? held
+                        // autoSwap off still needs the mace selected for the slam:
+                        // the mace lives in another slot after the axe hit, so
+                        // allow the one swap the combo requires.
+                        : (!withAxe ? findSlot(mc, false) : -1));
         if (wanted < 0) {
             restoreSlot(mc);
             axeTicks = maceTicks = -1;
@@ -184,7 +188,6 @@ public class AutoStunSlam extends Module {
 
         if (withAxe) {
             // Mace comes out now so the server has it two ticks before the slam.
-            int maceSlot = findSlot(mc, false);
             maceTicks = MACE_SWAP_TICKS;
         } else {
             restoreTicks = RESTORE_TICKS;
@@ -207,7 +210,7 @@ public class AutoStunSlam extends Module {
             Vec3 delta = point.subtract(mc.player.getEyePosition(1.0f));
             float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90);
             float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
-            return Stealth.attackDirected(mc, target, yaw, pitch, true, .95f);
+            return Stealth.attackDirected(this, mc, target, yaw, pitch, true, Stealth.MIN_ATTACK_STRENGTH);
         }
 
         if (!aimedAt(mc, point)) {
@@ -287,9 +290,15 @@ public class AutoStunSlam extends Module {
         return stack.is(net.minecraft.world.item.Items.MACE);
     }
     public boolean ownsClick(Minecraft mc) {
-        return isEnabled() && mc != null && mc.player != null && mc.level != null
-                && (previousSlot >= 0 || (findShieldingTarget(mc) != null && findSlot(mc, true) >= 0
-                && (autoSwap.get() || mc.player.getMainHandItem().getItem() instanceof AxeItem)));
+        if (!isEnabled() || mc == null || mc.player == null || mc.level == null || mc.gameMode == null) return false;
+        if (cooldownTicks > 0 || restoreTicks >= 0) return false;
+        if (mc.gui.screen() != null || mc.isPaused()) return false;
+        // A running combo suppresses vanilla clicks through the charge wait and the
+        // swap/rotation gaps; yielding there would let vanilla attack during a swap
+        // packet or below the charge floor. The module sends its own hit when ready.
+        if (previousSlot >= 0) return true;
+        return findShieldingTarget(mc) != null && findSlot(mc, true) >= 0
+                && (autoSwap.get() || mc.player.getMainHandItem().getItem() instanceof AxeItem);
     }
 
     @Override
@@ -307,6 +316,7 @@ public class AutoStunSlam extends Module {
     @Override
     protected void onDisable() {
         Minecraft mc = Minecraft.getInstance();
+        Stealth.cancelDirected(mc, this);
         if (mc.player != null) restoreSlot(mc);
         axeTicks = -1;
         maceTicks = -1;

@@ -111,10 +111,18 @@ public final class AutoPearlCatch extends Module {
     }
 
     private void throwCharge(Minecraft mc) {
-        if (clock - pearlTick < Math.max(2, pearlDelay.get())) return;
         if (pearl != null && pearl.isRemoved()) { abort(mc); return; }
         Choice choice = select(mc, "wind_charge");
         if (choice == null || !Stealth.canInteract(mc)) return;
+        // Selecting the wind charge is a carried-item packet on its own tick.
+        // Do that during the pearl delay so the use still lands on the first
+        // legal tick instead of spending that tick on the swap.
+        if (choice.hand() == InteractionHand.MAIN_HAND
+                && mc.player.getInventory().getSelectedSlot() != choice.slot()) {
+            use(mc, choice, "wind_charge", mc.player.getYRot(), mc.player.getXRot());
+            return;
+        }
+        if (clock - pearlTick < Math.max(2, pearlDelay.get())) return;
         float yaw = mc.player.getYRot(), pitch = mc.player.getXRot();
         if (autoAim.get()) {
             var motion = target();
@@ -290,6 +298,9 @@ public final class AutoPearlCatch extends Module {
         owner = null; world = null; previousSlot = ownedSlot = -1;
         pearl = null; projectedPosition = projectedVelocity = null;
         activePrediction = null;
+        // Keep recent predictions across a cleared phase: a server pearl that arrives
+        // after the local sequence finished must be absorbed as "already answered"
+        // rather than starting a second charge (see ActivationChecks pearl test).
         phase(Phase.IDLE);
     }
 

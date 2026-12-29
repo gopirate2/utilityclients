@@ -53,24 +53,17 @@ public final class Aimbot extends Module {
                 && AimPipeline.inFov(mc, target, fov.get()) && mc.player.hasLineOfSight(target);
     }
     @Override public void onRenderFrame(float partialTick) {
-        Minecraft mc = Minecraft.getInstance(); long now = System.nanoTime();
+        // Rotation is tick-paced through AimPipeline; the render hook no longer
+        // writes the player's view (which ran at frame rate and bypassed the
+        // shared rotation arbiter).
+        Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.player == null || mc.level == null || mc.options == null
                 || mc.gui.screen() != null || mc.isPaused() || !PhysicalInput.focused(mc)
-                || !mc.options.keyAttack.isDown() || !eligible(mc, tracked)) { lastFrame = 0; return; }
-        double seconds = lastFrame == 0 ? 1.0 / 60 : Math.min(.05, (now - lastFrame) / 1e9);
-        lastFrame = now;
-        if (seconds <= 0 || Stealth.attackedThisTick() || Stealth.swappedThisTick()) return;
+                || !mc.options.keyAttack.isDown() || !eligible(mc, tracked)) return;
         Vec3 point = snapEyes.get() ? tracked.getEyePosition(partialTick)
-                : tracked.getBoundingBox().getCenter().add(tracked.getPosition(partialTick).subtract(tracked.position()));
-        Vec3 delta = point.subtract(mc.player.getEyePosition(partialTick));
-        float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90);
-        float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
-        float dy = smoothStep(Mth.wrapDegrees(yaw - mc.player.getYRot()), speed.get(), seconds);
-        float dp = smoothStep(pitch - mc.player.getXRot(), speed.get(), seconds);
-        mc.player.setYRot(mc.player.getYRot() + dy);
-        mc.player.setXRot(Mth.clamp(mc.player.getXRot() + dp, -90, 90));
-        mc.player.yRotO += dy; mc.player.xRotO += dp;
-        if (dy != 0 || dp != 0) Stealth.markRotation();
+                : tracked.getBoundingBox().getCenter();
+        AimPipeline.tickRotate(mc, point, (float) (8.0 + 22.0 * speed.get()), true,
+                2.0, AimPipeline.DEFAULT_DRIFT_PIXELS);
     }
     public static float smoothStep(float error, double speed, double seconds) {
         if (!Float.isFinite(error) || !Double.isFinite(seconds) || seconds <= 0) return 0;

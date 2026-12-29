@@ -33,6 +33,8 @@ public class Speed extends Module {
 
     private double currentSpeed = 0.0;           // blocks per tick
     private double lastDirX = 0.0, lastDirZ = 0.0;
+    private net.minecraft.client.player.LocalPlayer owner;
+    private net.minecraft.client.multiplayer.ClientLevel ownerLevel;
 
     public Speed() {
         super("Speed", "Sets your movement to a fixed speed in the direction you move.", Category.MOVEMENT);
@@ -53,7 +55,16 @@ public class Speed extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) return;
+        if (mc.player == null) { owner = null; ownerLevel = null; return; }
+        if (owner != mc.player || ownerLevel != mc.level) {
+            // Respawn or dimension change: never carry old direction/speed onto a new player.
+            owner = mc.player;
+            ownerLevel = mc.level;
+            currentSpeed = 0;
+            lastDirX = 0; lastDirZ = 0;
+            return;
+        }
+        if (mc.options == null) return;
 
         if (onlySprinting.get() && !mc.player.isSprinting()) {
             currentSpeed = 0;

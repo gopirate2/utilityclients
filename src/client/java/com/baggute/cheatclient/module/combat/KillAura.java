@@ -94,20 +94,27 @@ public class KillAura extends Module {
             boolean want = target == null || !Stealth.strengthReady(mc.player);
             if (want != blocking) {
                 blocking = want;
-                mc.options.keyUse.setDown(want);
+                mc.options.keyUse.setDown(want
+                        || com.baggute.cheatclient.util.PhysicalInput.down(mc, mc.options.keyUse));
             }
         } else if (blocking) {
             blocking = false;
-            mc.options.keyUse.setDown(false);
+            mc.options.keyUse.setDown(com.baggute.cheatclient.util.PhysicalInput.down(mc, mc.options.keyUse));
         }
 
         if (target == null) return;
 
         Vec3 point = AimPipeline.closestPoint(target, mc.player.getEyePosition(1.0f), 0);
-        Vec3 delta = point.subtract(mc.player.getEyePosition(1.0f));
-        float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90);
-        float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
-        Stealth.attackDirected(mc, target, yaw, pitch, !noSwing.get(), .95f);
+        // Aim on one tick, hit on a later one. The configured aim speed caps
+        // the turn and is quantised through the shared pipeline; the attack
+        // then goes through the normal charge/reach/phase arbiter.
+        if (!aimedAt(mc, point)) {
+            float maxDegrees = (float) (5.0 + 22.0 * Math.max(0.0, Math.min(1.0, aimSpeed.get())));
+            AimPipeline.tickRotate(mc, point, maxDegrees, true, AIM_TOLERANCE,
+                    AimPipeline.DEFAULT_DRIFT_PIXELS);
+            return;
+        }
+        Stealth.attack(mc, target, !noSwing.get(), .95f);
     }
 
     /** True when the view is already within {@link #AIM_TOLERANCE} of the point. */
@@ -162,7 +169,10 @@ public class KillAura extends Module {
 
     /** Drops the synthetic right-click hold, leaving a human press alone. */
     private void releaseBlock(Minecraft mc) {
-        if (blocking && mc.options != null) mc.options.keyUse.setDown(false);
+        if (blocking && mc.options != null) {
+            // Only drop our synthetic hold; leave a human right-click alone.
+            mc.options.keyUse.setDown(com.baggute.cheatclient.util.PhysicalInput.down(mc, mc.options.keyUse));
+        }
         blocking = false;
     }
 

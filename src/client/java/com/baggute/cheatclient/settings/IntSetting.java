@@ -39,7 +39,11 @@ public final class IntSetting extends Setting {
     @Override
     public void setValue(Object value) {
         if (value instanceof Number number) {
-            set(number.intValue());
+            try {
+                setClamped(new java.math.BigDecimal(number.toString()));
+            } catch (NumberFormatException ignored) {
+                // NaN/infinity or a non-decimal Number: keep the current value.
+            }
         }
     }
 
@@ -50,8 +54,16 @@ public final class IntSetting extends Setting {
 
     @Override
     public void fromJson(JsonElement element) {
-        if (element != null && element.isJsonPrimitive()) {
-            set(element.getAsInt());
-        }
+        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) return;
+        try { setClamped(element.getAsBigDecimal()); } catch (RuntimeException ignored) { }
+    }
+
+    /** Clamp in the decimal domain so huge values saturate at min/max instead of wrapping. */
+    private void setClamped(java.math.BigDecimal candidate) {
+        java.math.BigDecimal lo = java.math.BigDecimal.valueOf(min);
+        java.math.BigDecimal hi = java.math.BigDecimal.valueOf(max);
+        if (candidate.compareTo(lo) < 0) value = min;
+        else if (candidate.compareTo(hi) > 0) value = max;
+        else value = candidate.intValue();
     }
 }

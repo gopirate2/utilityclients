@@ -109,7 +109,12 @@ public class Triggerbot extends Module {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
         if (sprintOwner != null && sprintOwner != mc.player) { wTapRestoreTicks = -1; sprintOwner = null; }
-        if (mc.gui.screen() != null || mc.isPaused()) { restoreSprint(mc); return; }
+        if (mc.gui.screen() != null || mc.isPaused()) {
+            // Keep the pending restore while the screen is open; the restore
+            // will fire on the first clean tick after it closes. Dropping the
+            // owner here left the player permanently unsprinted.
+            return;
+        }
 
         // ---- knockback tracking ----
         double yVel = mc.player.getDeltaMovement().y;
@@ -134,16 +139,16 @@ public class Triggerbot extends Module {
         }
 
         // ---- timing gates ----
-        if (ticksSinceLastAttack < currentDelay) {
-            ticksSinceLastAttack++;
-            return;
-        }
+        if (ticksSinceLastAttack++ < currentDelay) return;
 
         if (cpsCap.get() > 0) {
             long now = System.currentTimeMillis();
             long minInterval = 1000L / cpsCap.get();
             long jitter = rng.nextInt(jitterMs.get() * 2 + 1) - jitterMs.get();
-            if (now - lastAttackMs < minInterval + jitter) return;
+            // The cap is a maximum rate: jitter may lengthen the interval, never
+            // shorten it below 1000/cpsCap.
+            long interval = Math.max(minInterval, minInterval + jitter);
+            if (now - lastAttackMs < interval) return;
         }
 
         HitResult hit = mc.hitResult;
@@ -169,7 +174,7 @@ public class Triggerbot extends Module {
         // 0.95 floor, not the slider. Anything below is resolved server-side with a
         // reduced multiplier and reads as an early swing. The slider can raise the
         // bar further, never lower it.
-        float floor = (float) attackCooldown.get();
+        float floor = Math.max(Stealth.MIN_ATTACK_STRENGTH, (float) attackCooldown.get());
         if (Stealth.charge(mc.player) < floor) return;
 
         // A rotation packet and an interaction packet in one tick is the pattern the
@@ -205,13 +210,22 @@ public class Triggerbot extends Module {
         if (mc.player == null) return;
 
         boolean wasSprinting = mc.player.isSprinting();
-
+        float floor = Math.max(Stealth.MIN_ATTACK_STRENGTH, (float) attackCooldown.get());
+        boolean stopSprint = wtap.get() && wasSprinting && mc.player.connection != null;
+        if (stopSprint) {
+            // The W-tap stop has to be on the wire BEFORE the attack packet: the
+            // server resolves the hit with the sprint flag it currently holds.
+            // Only stop when the attack would pass every arbiter gate.
+            if (!Stealth.canAttack(mc, target) || Stealth.charge(mc.player) < floor) return;
+            sendSprint(mc, false);
+        }
         // One attack packet per tick, arbitrated. A second attempt in the same tick
         // becomes a swing instead of a second interaction.
-        if (!Stealth.attack(mc, target, swing.get(), (float) attackCooldown.get())) return;
-        if (wtap.get() && wasSprinting && mc.player.connection != null) {
-            sprintOwner = mc.player; sendSprint(mc, false); wTapRestoreTicks = 1;
+        if (!Stealth.attack(mc, target, swing.get(), floor)) {
+            if (stopSprint) sendSprint(mc, true);
+            return;
         }
+        if (stopSprint) { sprintOwner = mc.player; wTapRestoreTicks = 1; }
 
         ticksSinceLastAttack = 0;
         currentDelay = randomDelay();
@@ -224,7 +238,8 @@ public class Triggerbot extends Module {
     }
     private void restoreSprint(Minecraft mc) {
         if (sprintOwner == mc.player && mc.player != null && mc.options != null && mc.gui.screen() == null
-                && mc.options.keyUp.isDown() && !mc.player.isShiftKeyDown() && !mc.player.isUsingItem()) sendSprint(mc, true);
+                && !mc.isPaused() && mc.options.keyUp.isDown() && !mc.player.isShiftKeyDown()
+                && !mc.player.isUsingItem()) sendSprint(mc, true);
         sprintOwner = null; wTapRestoreTicks = -1;
     }
 

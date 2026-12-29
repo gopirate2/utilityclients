@@ -49,6 +49,14 @@ final class HookLinkage {
             new Call(GAMEPLAY, "hideHand", "()Z"),
             new Call(GAMEPLAY, "scroll", "(D)Z"),
             new Call(GAMEPLAY, "blockAttack", "(Ljava/lang/Object;Ljava/lang/Object;)Z"),
+            new Call(GAMEPLAY, "blockClick", "(Ljava/lang/Object;)Z"),
+            new Call(GAMEPLAY, "blockUse", "(Ljava/lang/Object;)Z"),
+            new Call(GAMEPLAY, "entityRange", "(DLjava/lang/Object;)D"),
+            new Call(GAMEPLAY, "beforeTick", "(Ljava/lang/Object;)V"),
+            new Call(GAMEPLAY, "cameraFov", "(F)F"),
+            new Call(GAMEPLAY, "afterAttack", "(Ljava/lang/Object;Ljava/lang/Object;)V"),
+            new Call(GAMEPLAY, "beginBowRelease", "(Ljava/lang/Object;)Ljava/lang/Object;"),
+            new Call(GAMEPLAY, "endBowRelease", "(Ljava/lang/Object;Ljava/lang/Object;)V"),
             new Call(CONTAINER, "handle", "(Ljava/lang/Object;Ljava/lang/Object;I)Z"));
 
     private HookLinkage() {}

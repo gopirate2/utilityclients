@@ -19,9 +19,10 @@ public final class StartupModInstaller {
         }
         if(matches>1)throw new IOException("This mods folder contains multiple UtilityClient copies; remove duplicates first");
         if(Files.exists(target)&&!isClient(target))throw new IOException("The destination filename belongs to another mod");
-        installBaritone(client,mods);
-        if(Files.exists(target)&&Files.mismatch(client,target)==-1)return target;
+        if(Files.exists(target)&&Files.mismatch(client,target)==-1){installBaritone(client,mods);return target;}
         Path staged=Files.createTempFile(mods,".utilityclient-",".tmp");
+        Path baritoneTarget=mods.resolve("baritone-utilityclient.jar");
+        boolean hadBaritone=Files.exists(baritoneTarget),addedBaritone=false;
         try{
             Files.copy(client,staged,StandardCopyOption.REPLACE_EXISTING);
             if(Files.mismatch(client,staged)!=-1)throw new IOException("Client copy verification failed");
@@ -30,9 +31,16 @@ public final class StartupModInstaller {
                 String digest=hash(target);
                 Path backup=backups.resolve(digest+".jar");if(!Files.exists(backup))Files.copy(target,backup);
             }
+            // Commit Baritone only after the client copy is staged and verified, and
+            // roll a newly added Baritone back if the client move then fails.
+            installBaritone(client,mods);
+            addedBaritone=!hadBaritone&&Files.exists(baritoneTarget);
             try{Files.move(staged,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
             catch(AtomicMoveNotSupportedException ignored){Files.move(staged,target,StandardCopyOption.REPLACE_EXISTING);}
             return target;
+        }catch(IOException|RuntimeException failure){
+            if(addedBaritone){try{Files.deleteIfExists(baritoneTarget);}catch(IOException ignored){}}
+            throw failure;
         }finally{Files.deleteIfExists(staged);}
     }
     private static boolean isClient(Path path){

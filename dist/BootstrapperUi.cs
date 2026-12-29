@@ -28,10 +28,12 @@ internal sealed partial class SetupForm : Form {
     private readonly DataGridView files = new DataGridView();
     private readonly ListBox log = new ListBox();
     private readonly ToolTip logTip = new ToolTip();
+    private readonly ToolTip optionsTip = new ToolTip();
     private readonly Button install;
     private readonly Button close;
     private readonly Button open;
     private readonly CheckBox launch = new CheckBox();
+    private readonly CheckBox desktopShortcut = new CheckBox();
     private readonly BackgroundWorker worker = new BackgroundWorker();
     private readonly Dictionary<string, DataGridViewRow> fileRows = new Dictionary<string, DataGridViewRow>();
     private bool running, completed;
@@ -177,10 +179,20 @@ internal sealed partial class SetupForm : Form {
         open.Enabled = File.Exists(Bootstrapper.LauncherPath);
         FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 376, WrapContents = false, BackColor = Panel, Margin = Padding.Empty };
         buttons.Controls.AddRange(new Control[] { install, close, open });
-        Label verified = new Label { Text = "\u2713  Verify checksums", ForeColor = White, AutoSize = true, Location = new Point(13, 22) };
+        Label verified = new Label { Text = "\u2713  Verify checksums", ForeColor = White, AutoSize = true, Location = new Point(13, 10) };
         launch.Text = "Launch when done"; launch.AutoSize = true; launch.Checked = true; launch.ForeColor = White; launch.BackColor = Panel;
-        launch.Location = new Point(150, 19);
-        actions.Controls.AddRange(new Control[] { buttons, verified, launch });
+        launch.Location = new Point(13, 30);
+        desktopShortcut.Text = "Desktop shortcut"; desktopShortcut.AutoSize = true;
+        desktopShortcut.Checked = Bootstrapper.DesktopShortcut; desktopShortcut.ForeColor = White; desktopShortcut.BackColor = Panel;
+        desktopShortcut.Location = new Point(146, 30);
+        desktopShortcut.CheckedChanged += delegate { Bootstrapper.DesktopShortcut = desktopShortcut.Checked; };
+        optionsTip.SetToolTip(desktopShortcut, "Adds a UtilityClient icon to the desktop. The Start menu entry is always created.");
+        // The first checkbox is auto-sized, so its width is only final after the form
+        // picks up its font. Place the second one from the measured edge instead of a
+        // fixed 146 px, which a wider font or a localised string would overrun.
+        actions.Layout += delegate { PlaceOptions(); };
+        Shown += delegate { PlaceOptions(); };
+        actions.Controls.AddRange(new Control[] { buttons, verified, launch, desktopShortcut });
         layout.Controls.Add(actions, 0, 5);
 
         BorderedPanel bottom = new BorderedPanel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(12, 12, 12) };
@@ -198,7 +210,7 @@ internal sealed partial class SetupForm : Form {
         install.Text = File.Exists(Path.Combine(Bootstrapper.Root, "injector.jar")) ? "REPAIR" : "INSTALL";
         AddLog("LOCAL", Bootstrapper.PackageLabel + ": client, injector, and private Java 25.", Muted);
         AddLog("PATH", "Install location: " + Bootstrapper.Root, Muted);
-        AddLog("READY", "Settings are preserved. " + install.Text + " installs the package and repairs shortcuts.", Cyan);
+        AddLog("READY", "Settings are preserved. " + install.Text + " installs the package, writes the Start menu entry, and adds a desktop icon only if you tick Desktop shortcut.", Cyan);
         install.Click += delegate { BeginInstall(); };
         close.Click += delegate { if (!running) Close(); };
         open.Click += delegate { LaunchInjector(); };
@@ -277,11 +289,16 @@ internal sealed partial class SetupForm : Form {
         metrics.Text = "MODE " + (Bootstrapper.SelectedUpdate == null ? "OFFLINE" : "UPDATE") + "     FILES " + completedFiles + "/" + fileCount + "     UNPACKED " + FormatBytes(bytes) + " / " + FormatBytes(totalBytes);
     }
 
+    private void PlaceOptions() {
+        int label = launch.PreferredSize.Width > 8 ? launch.PreferredSize.Width : launch.Width;
+        desktopShortcut.Location = new Point(13 + label + 16, launch.Top);
+    }
+
     private void BeginInstall() {
         if (running) return;
         completed = false; running = true; bytes = 0; completedFiles = 0;
         heading.ForeColor = White;
-        install.Enabled = false; close.Enabled = false; open.Enabled = false; launch.Enabled = false;
+        install.Enabled = false; close.Enabled = false; open.Enabled = false; launch.Enabled = false; desktopShortcut.Enabled = false;
         SetMaintenanceEnabled(false);
         foreach (DataGridViewRow row in files.Rows) ((FileState)row.Tag).Written = 0;
         files.Invalidate(); SetPercent(0); UpdateMetrics();
@@ -313,7 +330,7 @@ internal sealed partial class SetupForm : Form {
     private void SetPercent(int value) { bar.Value = Math.Max(0, Math.Min(100, value)); percent.Text = bar.Value + "%"; }
 
     private void InstallFinished(object sender, RunWorkerCompletedEventArgs e) {
-        running = false; install.Enabled = true; close.Enabled = true; launch.Enabled = true;
+        running = false; install.Enabled = true; close.Enabled = true; launch.Enabled = true; desktopShortcut.Enabled = true;
         SetMaintenanceEnabled(true);
         open.Enabled = File.Exists(Bootstrapper.LauncherPath);
         if (e.Error != null) {

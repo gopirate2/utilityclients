@@ -83,6 +83,9 @@ public final class StreamProof extends Module {
     private static volatile CaptureGuard.Outcome mode = CaptureGuard.Outcome.REFUSED;
 
     private long appliedWindow = -1L;
+    /** Time before which a refused affinity is not retried (avoids per-tick native calls). */
+    private long nextApplyAt;
+    private static final long REFUSED_RETRY_MS = 5_000L;
     private boolean excluded;
     private boolean lastCompatibilityMode;
     private int verifyTicks;
@@ -182,7 +185,13 @@ public final class StreamProof extends Module {
         }
 
         if (!excluded || window != appliedWindow) {
-            apply(window, compat);
+            // A refused affinity is retried on a timer instead of every tick: applyBest
+            // performs several native calls and a permanent refusal would also spam logs.
+            long now = System.currentTimeMillis();
+            if (mode != CaptureGuard.Outcome.REFUSED || window != appliedWindow || now >= nextApplyAt) {
+                apply(window, compat);
+                nextApplyAt = now + REFUSED_RETRY_MS;
+            }
         } else if (++verifyTicks >= VERIFY_INTERVAL_TICKS) {
             verifyTicks = 0;
             verify(window);
@@ -199,6 +208,8 @@ public final class StreamProof extends Module {
 
     /** Applies the strongest affinity the driver accepts and records the outcome. */
     private void apply(long window, boolean compat) {
+        CaptureGuard.Outcome previousMode = mode;
+        long previousWindow = appliedWindow;
         CaptureGuard.Applied applied = CaptureGuard.applyBest(CaptureGuard.hwndOf(window), compat);
         mode = applied.outcome();
         excluded = applied.hidden();
@@ -210,8 +221,10 @@ public final class StreamProof extends Module {
         StealthConfig.get().setAffinityState(applied.hidden(),
                 applied.hidden() ? CaptureGuard.hwndOf(window) : 0L);
 
-        UtilityClient.LOGGER.info("[StreamProof] affinity {} on window 0x{}",
-                applied.outcome(), Long.toHexString(window));
+        if (applied.outcome() != previousMode || window != previousWindow) {
+            UtilityClient.LOGGER.info("[StreamProof] affinity {} on window 0x{}",
+                    applied.outcome(), Long.toHexString(window));
+        }
     }
 
     /**
