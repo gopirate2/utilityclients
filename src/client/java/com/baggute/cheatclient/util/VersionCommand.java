@@ -8,6 +8,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Brigadier client command: {@code /version}.
@@ -25,12 +26,14 @@ import java.util.List;
 public final class VersionCommand {
 
     private static final String ROOT = "version";
+    private static final AtomicBoolean REGISTERED = new AtomicBoolean();
 
     private VersionCommand() {
     }
 
-    /** Registers the command. Safe to call more than once; Brigadier replaces. */
+    /** Registers the command once. Repeated calls are ignored; Brigadier rejects duplicate literals. */
     public static void init() {
+        if (!REGISTERED.compareAndSet(false, true)) return;
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
                 dispatcher.register(
                         ClientCommands.literal(ROOT)

@@ -123,7 +123,9 @@ public final class InjectorMain {
 
         Map<String, String> agentOptions = new LinkedHashMap<>();
         OperationProgress.Session session = new OperationProgress.Session();
+        Thread shutdownHook = null;
         try (LogServer server = LogServer.start(line -> printProgress(session, line))) {
+            shutdownHook = closeLogServerOnShutdown(server);
             agentOptions.put("request", session.id);
             agentOptions.put("port", Integer.toString(server.port()));
             agentOptions.put("host", LogServer.HOST);
@@ -145,8 +147,16 @@ public final class InjectorMain {
                 Thread.sleep(options.waitSeconds * 1000L);
             } else {
                 System.out.println("[*] streaming; Ctrl-C to stop");
-                Thread.currentThread().join();
+                while (!Thread.currentThread().isInterrupted()) {
+                    try {
+                        Thread.sleep(Long.MAX_VALUE);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
             }
+        } finally {
+            if (shutdownHook != null) removeShutdownHook(shutdownHook);
         }
     }
 
@@ -170,7 +180,9 @@ public final class InjectorMain {
         Map<String, String> agentOptions = new LinkedHashMap<>();
         agentOptions.put("op", "unload");
         OperationProgress.Session session = new OperationProgress.Session();
+        Thread shutdownHook = null;
         try (LogServer server = LogServer.start(line -> printProgress(session, line))) {
+            shutdownHook = closeLogServerOnShutdown(server);
             agentOptions.put("request", session.id);
             agentOptions.put("port", Integer.toString(server.port()));
             agentOptions.put("host", LogServer.HOST);
@@ -178,6 +190,22 @@ public final class InjectorMain {
             AgentAttacher.inject(options.pid, jar, agentOptions);
             confirm(session);
             Thread.sleep(options.waitSeconds > 0 ? options.waitSeconds * 1000L : 1500L);
+        } finally {
+            if (shutdownHook != null) removeShutdownHook(shutdownHook);
+        }
+    }
+
+    private static Thread closeLogServerOnShutdown(LogServer server) {
+        Thread hook = new Thread(server::close, "injector-log-shutdown");
+        Runtime.getRuntime().addShutdownHook(hook);
+        return hook;
+    }
+
+    private static void removeShutdownHook(Thread hook) {
+        try {
+            Runtime.getRuntime().removeShutdownHook(hook);
+        } catch (IllegalStateException shuttingDown) {
+            // JVM shutdown is already running the hook.
         }
     }
 

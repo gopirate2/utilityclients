@@ -25,6 +25,7 @@ public final class BacktrackBuffer {
         if (!mc.isSameThread() || replaying || !(packet instanceof ClientboundMoveEntityPacket move)) return false;
         tick();
         if (target == null || move.getEntity(mc.level) != target) return false;
+        if (UtilityClient.moduleManager == null) return false;
         var module = UtilityClient.moduleManager.getByName("Backtrack");
         int delay = ApexSettings.integer(module, "delayTicks", 3);
         if (QUEUE.size() >= 256) flush();

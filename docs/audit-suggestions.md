@@ -166,6 +166,11 @@ follow-up work remains.
 | 156 | StreamProof non-Windows fallback gating; Hud.resetSettings layout reload | Misc | Fixed |
 | 157 | audit.mjs exclusion/keep-open fixes; java-runtime tar streaming + rename race; bundle-checksums streaming hash | Tooling | Fixed |
 | 158 | HookSpec hash/modifier flags; BridgePatcher loader cache + exact class match; ModMerger identical-host cleanup; publish-release draft resume; release.sh vendor/leftover guard | Injector/Tooling | Fixed |
+| 159 | InjectorMain: interrupt-aware --wait 0 loop and shutdown hook closing LogServer | Injector | Fixed |
+| 160 | ModMerger: backup deleted before index update; install failure cleanup; adoptLegacy existing-backup refusal; null parent guard | Injector | Fixed |
+| 161 | BlockEspExtractor radius clamp 0..256 + capped chunk list; VersionCommand idempotent init; LookupCommand list cap + RuntimeException catch | Render/Util | Fixed |
+| 162 | ClickGuiScreen: numeric commit falls through, wheel blocked under color picker, shared done rect, wheel outside body false, horizontal wheel mapped | GUI | Fixed |
+| 163 | BacktrackBuffer null moduleManager guard; AutoAnchor interaction-range node check; AutoWeb unbound key guard | Combat | Fixed |
 
 ## Verification
 

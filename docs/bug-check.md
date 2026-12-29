@@ -969,3 +969,40 @@ Follow-up: `Speed` multiplies the input scale by the raw keyboard magnitude and 
 with `Math.min(1.0, inputScale * inputMag)` to mirror `Entity.getInputVector`'s
 normalise-only-above-unit-length rule (verified by javap against 26.2; regression-r18d.log,
 linux-r18c.log).
+
+## 21. Round-27 audit (injector blocking, merger consistency, block ESP, commands, click GUI)
+
+- `InjectorMain`: the `--wait 0` streaming paths (inject and unload) now wait on a loop
+  that checks interruption instead of `Thread.currentThread().join()`, and register a
+  shutdown hook that closes `LogServer` (removed in `finally`); a duplicate `ready`
+  message was checked and is not reproducible because the candidate is marked attempted
+  before the next poll.
+- `ModMerger`: `remove()` deletes the backup before dropping/saving the index entry so a
+  deletion failure keeps the entry; `install()` deletes the newly created backup when
+  `saveIndex` fails (host untouched, original exception rethrown with suppressed cleanup);
+  `adoptLegacy` refuses an existing destination backup and no longer uses
+  `REPLACE_EXISTING`; `remove()` returns a clear failure when the host has no parent.
+- `BlockEspExtractor`: radius clamped to 0..256 and the chunk list pre-sized/capped
+  (33x33 = 1089 columns at the allowed maximum) before any allocation/sort.
+- `VersionCommand`: `AtomicBoolean REGISTERED` makes `init()` idempotent (no duplicate
+  Brigadier `version` literal on repeat calls).
+- `LookupCommand`: `printList` caps at 32 names and appends `(+N more)`; `isOperator`
+  catches `RuntimeException` instead of swallowing `OOM`/`StackOverflow`/linkage errors.
+- `ClickGuiScreen`: numeric entry commits then falls through to normal click routing;
+  wheel over the hidden settings list is blocked while the colour picker is open; colour
+  picker "done" uses one shared `inPickerDone` rect (40x14 at `SETTINGS_W-52`); wheel
+  outside the body returns false; horizontal-only wheel steps fold into the vertical
+  scroll.
+- `BacktrackBuffer.intercept` guards a null `moduleManager`; `AutoAnchor` uses
+  `isWithinBlockInteractionRange(candidate, 0.5)` instead of a hard-coded squared delta
+  of 30; `AutoWeb` requires `getKey() >= 0` so the unbound -1 sentinel cannot arm it.
+
+Verification after round 27:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r19a.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r19a.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r19a.log)
+```

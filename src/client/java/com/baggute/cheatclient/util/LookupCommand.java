@@ -23,6 +23,7 @@ import java.util.List;
  */
 public final class LookupCommand {
 
+    private static final int MAX_LISTED_NAMES = 32;
     private static String lastQuery = "";
 
     private LookupCommand() {}
@@ -126,7 +127,7 @@ public final class LookupCommand {
     private static boolean isOperator(Player player) {
         try {
             return player.permissions().hasPermission(Permissions.COMMANDS_MODERATOR);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             return false;
         }
     }
@@ -144,7 +145,10 @@ public final class LookupCommand {
             say("cache is empty — nobody seen yet", ChatFormatting.GRAY);
             return;
         }
-        say("cached: " + String.join(", ", names), ChatFormatting.GRAY);
+        int shown = Math.min(names.size(), MAX_LISTED_NAMES);
+        String text = "cached: " + String.join(", ", names.subList(0, shown));
+        if (names.size() > shown) text += " (+" + (names.size() - shown) + " more)";
+        say(text, ChatFormatting.GRAY);
     }
 
     private static String age(long stamp) {

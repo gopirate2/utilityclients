@@ -1591,6 +1591,11 @@ public class ClickGuiScreen extends Screen {
     private int pickerAlphaTop() { return pickerHueTop() + pickerHueH() + 8; }
     private int pickerAlphaH() { return 8; }
 
+    /** One rect for the picker's "done" button, shared by its hover draw and both click checks. */
+    private boolean inPickerDone(double mx, double my) {
+        return inRect(mx, my, settingsLeft() + SETTINGS_W - 52, contentTop() + 6, 40, 14);
+    }
+
     private void drawColorPicker(GuiGraphicsExtractor g, int left, int mx, int my) {
         int sx = pickerSquareLeft();
         int sy = pickerSquareTop();
@@ -1638,7 +1643,7 @@ public class ClickGuiScreen extends Screen {
         String alpha = "a " + pickerAlpha;
         UiRenderer.textRight(g, this.font, alpha, sx + sw, ay + pickerAlphaH() + 8, UiRenderer.TEXT_MUTED);
 
-        boolean backHover = inRect(mx, my, left + SETTINGS_W - 52, contentTop() + 6, 40, 14);
+        boolean backHover = inPickerDone(mx, my);
         UiRenderer.textRight(g, this.font, "done", left + SETTINGS_W - 12, contentTop() + 8,
                 backHover ? UiRenderer.ACCENT_TEXT : UiRenderer.TEXT_MUTED);
         if (backHover) hoverHint = "close the colour picker";
@@ -1897,7 +1902,6 @@ public class ClickGuiScreen extends Screen {
 
         if (numericInputTarget != null) {
             commitNumericInput();
-            return true;
         }
         listeningKeybind = null;
 
@@ -2268,7 +2272,7 @@ public class ClickGuiScreen extends Screen {
     private boolean handleSettingsClick(double mx, double my, int button) {
         int left = settingsLeft();
 
-        if (colorPickerTarget != null && inRect(mx, my, left + SETTINGS_W - 54, contentTop() + 6, 42, 16)) {
+        if (colorPickerTarget != null && inPickerDone(mx, my)) {
             colorPickerTarget = null;
             pickerDragMode = 0;
             return true;
@@ -2310,7 +2314,7 @@ public class ClickGuiScreen extends Screen {
         }
 
         if (colorPickerTarget != null) {
-            if (inRect(mx, my, left + SETTINGS_W - 54, contentTop() + 6, 42, 16)) {
+            if (inPickerDone(mx, my)) {
                 colorPickerTarget = null;
                 pickerDragMode = 0;
                 return true;
@@ -2485,12 +2489,16 @@ public class ClickGuiScreen extends Screen {
         ensurePosition();
         double mx = designX(screenX);
         double my = designY(screenY);
-        if (mx < x || mx >= x + W || my < bodyTop() || my >= bodyBottom()) return true;
+        if (mx < x || mx >= x + W || my < bodyTop() || my >= bodyBottom()) return false;
 
-        int step = (int) Math.round(vAmount) * 18;
-        if (step == 0) step = vAmount > 0 ? 18 : (vAmount < 0 ? -18 : 0);
+        // Every list scrolls vertically; a horizontal trackpad gesture (vAmount == 0,
+        // hAmount != 0) folds into the same step instead of being silently dropped.
+        double amount = vAmount != 0 ? vAmount : hAmount;
+        int step = (int) Math.round(amount) * 18;
+        if (step == 0) step = amount > 0 ? 18 : (amount < 0 ? -18 : 0);
 
         if (mx >= settingsLeft()) {
+            if (colorPickerTarget != null) return true;
             int content = settingsContentHeight();
             int view = settingsViewHeight();
             settingsScroll = clampScroll(settingsScroll - step, content, view);

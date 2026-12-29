@@ -200,7 +200,7 @@ public class AutoAnchor extends Module {
         if (target == null) return;
 
         BlockPos candidate = target.blockPosition();
-        if (candidate.distSqr(mc.player.blockPosition()) > 30.0) return;
+        if (!mc.player.isWithinBlockInteractionRange(candidate, 0.5)) return;
 
         if (!mc.level.getBlockState(candidate).canBeReplaced()) {
             candidate = Placement.findSpot(mc, candidate, 2.0);

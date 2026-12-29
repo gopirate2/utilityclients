@@ -21,6 +21,9 @@ public final class BlockEspExtractor {
 
     private static final int MAX_WORK_PER_FRAME = 8192;
     private static final long SCAN_NANOS_PER_FRAME = 2_000_000;
+    // Hard ceiling on the scan footprint: 256 blocks => at most 33x33 chunk columns.
+    private static final int MAX_RADIUS = 256;
+    private static final int MAX_CHUNKS = ((MAX_RADIUS * 2) / 16 + 1) * ((MAX_RADIUS * 2) / 16 + 1);
     private static Scan scan;
     private static net.minecraft.client.multiplayer.ClientLevel level;
     private static net.minecraft.client.player.LocalPlayer player;
@@ -36,7 +39,9 @@ public final class BlockEspExtractor {
         if (mod == null || !mod.isEnabled() || mc.level == null || mc.player == null) {
             scan = null; level = null; player = null; return;
         }
-        int radius = (int) mod.getRadius(), capacity = mod.getMaxShown();
+        // Settings bound radius, but a persisted or future value must not reach the scan unchecked.
+        int radius = Math.max(0, Math.min(MAX_RADIUS, (int) mod.getRadius()));
+        int capacity = mod.getMaxShown();
         BlockPos center = mc.player.blockPosition();
         Set<Block> targets = mod.getBlockSet();
         if (targets.isEmpty()) { scan = null; level = mc.level; player = mc.player; return; }
@@ -79,7 +84,7 @@ public final class BlockEspExtractor {
         final BlockPos center;
         final int radius, capacity, minY, maxY;
         final Set<Block> targets;
-        final List<ChunkPos> chunks = new ArrayList<>();
+        final List<ChunkPos> chunks;
         final com.baggute.cheatclient.util.NearestBlockSet matches;
         com.baggute.cheatclient.util.NearestBlockSet visible;
         int chunkIndex, sectionIndex, blockIndex;
@@ -92,9 +97,16 @@ public final class BlockEspExtractor {
             maxY = Math.min(mc.level.getMaxY(), center.getY() + radius);
             matches = new com.baggute.cheatclient.util.NearestBlockSet(center, capacity);
             visible = new com.baggute.cheatclient.util.NearestBlockSet(center, capacity);
-            for (int x = (center.getX() - radius) >> 4; x <= (center.getX() + radius) >> 4; x++)
-                for (int z = (center.getZ() - radius) >> 4; z <= (center.getZ() + radius) >> 4; z++)
+            int minChunkX = (center.getX() - radius) >> 4, maxChunkX = (center.getX() + radius) >> 4;
+            int minChunkZ = (center.getZ() - radius) >> 4, maxChunkZ = (center.getZ() + radius) >> 4;
+            long columns = (long) (maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1);
+            chunks = new ArrayList<>((int) Math.min(columns, MAX_CHUNKS));
+            fill:
+            for (int x = minChunkX; x <= maxChunkX; x++)
+                for (int z = minChunkZ; z <= maxChunkZ; z++) {
+                    if (chunks.size() >= MAX_CHUNKS) break fill;
                     chunks.add(new ChunkPos(x, z));
+                }
             chunks.sort(Comparator.comparingDouble(p -> {
                 double dx = p.x * 16.0 + 8 - center.getX(), dz = p.z * 16.0 + 8 - center.getZ();
                 return dx * dx + dz * dz;

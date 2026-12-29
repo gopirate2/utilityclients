@@ -282,7 +282,18 @@ public final class ModMerger {
             entry.addProperty("merged", DateTimeFormatter.ISO_INSTANT
                     .withZone(ZoneOffset.UTC).format(Instant.now()));
             index.add(entry);
-            saveIndex(index);
+            try {
+                saveIndex(index);
+            } catch (IOException indexFailure) {
+                // The host is untouched; do not strand a backup that install()
+                // refuses and remove()/isInjected() cannot discover.
+                try {
+                    Files.deleteIfExists(backup);
+                } catch (IOException cleanupFailure) {
+                    indexFailure.addSuppressed(cleanupFailure);
+                }
+                throw indexFailure;
+            }
 
             try {
                 replaceAtomically(temp, hostJar);
@@ -314,8 +325,12 @@ public final class ModMerger {
         if (existing != null) return new Result(false, "already injected into " + hostJar.getFileName());
 
         Path backup = backupFile(hostJar);
+        if (Files.exists(backup)) {
+            return new Result(false, "refusing to overwrite existing backup for "
+                    + hostJar.getFileName() + " at " + backup + " — delete or restore it first");
+        }
         Files.createDirectories(backup.getParent());
-        Files.move(legacy, backup, StandardCopyOption.REPLACE_EXISTING);
+        Files.move(legacy, backup);
 
         JsonObject entry = new JsonObject();
         entry.addProperty("host", hostJar.toAbsolutePath().normalize().toString());
@@ -380,11 +395,13 @@ public final class ModMerger {
                     // A failed replace or a lost index save can leave the original host
                     // beside its backup and journal entry; drop both so remove() and a
                     // later install are not blocked forever by the marker guard.
+                    // Delete the backup first: if that fails, the entry stays so the
+                    // cleanup remains reachable.
+                    Files.deleteIfExists(backup);
                     if (entry != null) {
                         dropEntry(index, entry);
                         saveIndex(index);
                     }
-                    Files.deleteIfExists(backup);
                     return new Result(true, "cleaned up incomplete merge of " + hostJar.getFileName()
                             + " — original host left in place; backup removed");
                 }
@@ -398,16 +415,23 @@ public final class ModMerger {
         try {
             // The mods folder may have been cleaned since the merge.
             if (hostJar.getParent() != null) Files.createDirectories(hostJar.getParent());
-            Path restore = Files.createTempFile(hostJar.toAbsolutePath().getParent(), "uc-restore-", ".jar");
+            Path parent = hostJar.toAbsolutePath().getParent();
+            if (parent == null) {
+                return new Result(false, "cannot restore " + hostJar
+                        + " — its path has no parent directory");
+            }
+            Path restore = Files.createTempFile(parent, "uc-restore-", ".jar");
             try {
                 Files.copy(backup, restore, StandardCopyOption.REPLACE_EXISTING);
                 replaceAtomically(restore, hostJar);
             } finally { Files.deleteIfExists(restore); }
+            // Again delete the backup first: deleting it after dropping the entry
+            // would orphan the backup when deletion fails.
+            Files.deleteIfExists(backup);
             if (entry != null) {
                 dropEntry(index, entry);
                 saveIndex(index);
             }
-            Files.deleteIfExists(backup);
             return new Result(true, "restored " + hostJar.getFileName()
                     + " — backup removed from " + backup.getParent().getFileName());
         } catch (IOException failure) {

@@ -40,7 +40,7 @@ public final class AutoWeb extends Module {
 
     @Override
     public void onRawKey(int key, int action) {
-        if (isEnabled() && action == 1 && key == web.getKey()) {
+        if (isEnabled() && action == 1 && web.getKey() >= 0 && key == web.getKey()) {
             armed = true;
             armedTicks = ARMED_LIFETIME_TICKS;
         }
