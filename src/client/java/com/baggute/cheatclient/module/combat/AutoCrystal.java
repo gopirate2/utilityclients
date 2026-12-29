@@ -14,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
@@ -59,6 +60,8 @@ public class AutoCrystal extends Module {
     private BlockPos basePos = null;
     private int originalSlot = -1;
     private int ownedSlot = -1;
+    private Player trackedPlayer = null;
+    private Level trackedLevel = null;
 
     private enum Stage { IDLE, BASE, CRYSTAL, BOOM }
 
@@ -79,6 +82,19 @@ public class AutoCrystal extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
+        // The cycle belongs to one world and one local player. Drop it on disconnect
+        // or world change before the null guard returns and leaves the stage armed.
+        if (mc.player != trackedPlayer || mc.level != trackedLevel) {
+            if (mc.player != trackedPlayer) {
+                // The old selection died with the old player; never restore it into a new one.
+                originalSlot = -1;
+                ownedSlot = -1;
+            }
+            reset(mc);
+            cooldown = 0;
+            trackedPlayer = mc.player;
+            trackedLevel = mc.level;
+        }
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
         if (mc.gui.screen() != null || mc.isPaused()) return;
         if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
@@ -193,9 +209,10 @@ public class AutoCrystal extends Module {
         if (!Placement.has(mc, ITEM_CRYSTAL)) return;
 
         // The cycle ends by attacking the crystal, so only start inside entity reach.
-        double reach = Math.min(range.get(), mc.player.entityInteractionRange() + 2.5);
+        double reach = Math.min(range.get(), Stealth.reachLimit(mc.player));
         Player target = ModuleUtils.nearestPlayer(mc, reach);
-        if (target == null) return;
+        if (target == null || !Stealth.validTarget(mc.player, target)
+                || Stealth.eyeToHitbox(mc.player.getEyePosition(), target.getBoundingBox()) > reach) return;
 
         // The block the target stands in is not usable: the crystal volume above the
         // obsidian would contain the target and EndCrystalItem refuses to spawn.
@@ -258,4 +275,7 @@ public class AutoCrystal extends Module {
 
     @Override
     protected void onDisable() { reset(Minecraft.getInstance()); cooldown = 0; }
+
+    @Override
+    public void onInputSuspended() { reset(Minecraft.getInstance()); }
 }

@@ -1,6 +1,7 @@
 package com.baggute.cheatclient.injector.agent;
 
 import java.util.Locale;
+import org.objectweb.asm.Opcodes;
 
 /**
  * {@code a.b.C#method} or {@code a.b.C} (every method). Parsed on both sides so
@@ -15,7 +16,7 @@ public record HookSpec(String className, String methodName) {
         String type = trimmed;
         String method = "*";
         int hash = trimmed.indexOf('#');
-        if (hash > 0) {
+        if (hash >= 0) {
             type = trimmed.substring(0, hash).trim();
             method = trimmed.substring(hash + 1).trim();
             if (method.isEmpty()) method = "*";
@@ -50,6 +51,8 @@ public record HookSpec(String className, String methodName) {
     /** `<init>` and `<clinit>` are skipped: a hook call there can run before linkage settles. */
     public static boolean isHookableMethod(String name, int access, boolean concrete) {
         if (!concrete) return false;
+        if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE
+                | Opcodes.ACC_SYNTHETIC | Opcodes.ACC_BRIDGE)) != 0) return false;
         if (name.startsWith("<")) return false;
         String lower = name.toLowerCase(Locale.ROOT);
         return !lower.startsWith("lambda$");

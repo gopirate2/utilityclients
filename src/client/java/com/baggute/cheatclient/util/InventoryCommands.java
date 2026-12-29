@@ -12,6 +12,8 @@ public final class InventoryCommands {
     private static net.minecraft.client.player.LocalPlayer owner;
     private static ItemStack item;
     private static int remaining, dropped;
+    private static final java.net.http.HttpClient HTTP = java.net.http.HttpClient.newBuilder()
+        .connectTimeout(java.time.Duration.ofSeconds(8)).build();
     public static void uuid(String[] args) {
         var mc = Minecraft.getInstance();
         if (args.length != 2 || mc.getConnection() == null) { say("Usage: .uuid <online player>"); return; }
@@ -25,8 +27,7 @@ public final class InventoryCommands {
         say("Looking up UUID for " + name + "...");
         var request=java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://api.mojang.com/users/profiles/minecraft/"+name))
             .timeout(java.time.Duration.ofSeconds(8)).GET().build();
-        java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(8)).build()
-            .sendAsync(request,java.net.http.HttpResponse.BodyHandlers.ofString()).whenComplete((response,error)->mc.execute(()->{
+        HTTP.sendAsync(request,java.net.http.HttpResponse.BodyHandlers.ofString()).whenComplete((response,error)->mc.execute(()->{
                 if(error!=null||response.statusCode()!=200) { say("No UUID found for "+name+"."); return; }
                 try {
                     var json=com.google.gson.JsonParser.parseString(response.body()).getAsJsonObject();

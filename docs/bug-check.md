@@ -909,3 +909,58 @@ gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
 python py_compile dist/*.py                                     -> OK
 PowerShell Parser on dist/*.ps1                                 -> 0 errors
 ```
+
+## 20. Round-25 audit (combat state, autocomplete, tooling, render, misc, verification)
+
+### Combat / movement
+- `AutoCrystal`: target range capped at `Math.min(range, Stealth.reachLimit(player))` with
+  `validTarget` + eye-to-hitbox validation (no more out-of-reach cycles); `onInputSuspended`
+  resets; player/level tracked and state reset on disconnect/world change.
+- `AutoCrossbow`: GUI/pause gate resets `pendingFire`/`requested`, restores the saved aim and
+  clears `rotationDirty`.
+- `Placement.findCrystalBase`: occupancy AABB covers the base and crystal cell (`y .. y+2`).
+- `Speed`: input acceleration scale now mirrors `LocalPlayer.modifyInput`: 0.98 base,
+  `UseEffects.speedMultiplier()` while using an item and not riding, and the
+  `Attributes.SNEAKING_SPEED` value (0.3 default) while moving slowly; scaled by the raw
+  input magnitude.
+- `ContainerMouseHooks`: release also re-checks module enabled / button allowed / Shift
+  requirement (`allows`) before discharging a right-drag.
+
+### Util / render / misc
+- `CommandAutocomplete`: suggestion builder spans to the end of the current token so the
+  insertion replaces the whole token (`.ver|sion` no longer becomes `.versionsion`);
+  reflection catches `RuntimeException | LinkageError` and reports via `ClientErrors`.
+- `InventoryCommands` reuses one static `HttpClient`. `CaptureGuard.isWindows()` uses
+  `startsWith("windows")` (macOS no longer matches); `release` requires the read-back
+  confirmation. `StorageEspExtractor` uses `System.nanoTime()` for scan intervals.
+- `ApexRender`: trail cleared on null level/player and level change; obsidian glow clamped
+  (radius <=16, vertical <=8, total scanned positions bounded); mace segments clamped [3,64].
+  `WatermarkRenderer` shows `--ms` for the -1 ping sentinel; `NametagRenderer` caps examined
+  entities, not only emitted ones.
+- `StreamProof`: non-Windows never enables the overlay fallback / hiding latch (HUD stays
+  visible on Linux). `Hud.resetSettings()` reloads the layout cache.
+
+### Tooling / injector
+- `audit.mjs`: hunger/health excluded while draining hunger; held-attack diff excludes
+  entities/inventory/hotbar; `--keep-open` closes only on `!keepOpen || fatal`.
+- `dist/java-runtime.py`: streamed tar iteration with 20,000-member cap and per-entry
+  validation; rename race accepts an installed `bin/java`. `dist/bundle-checksums.gradle`
+  reuses the streaming ZIP hash instead of reading whole bytes.
+- `HookSpec`: leading `#` parsed (`hash >= 0`) and modifier flags (`abstract|native|synthetic|bridge`)
+  checked. `BridgePatcher`: transformer cache keyed on loader and exact class match.
+- `ModMerger.remove`: byte-identical host/backup cleanup no longer blocked by the marker guard;
+  `publish-release.py` resumes a matching draft from the release list when the tag endpoint
+  returns 404; `release.sh` allowlist now includes `vendor` and refuses to tag when tracked
+  changes remain outside it.
+
+Verification after round 25:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r18c.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r18b.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r18b.log)
+node --check tools/mcp/minecraft-headless/audit.mjs             -> OK
+python -m py_compile dist/java-runtime.py dist/publish-release.py -> OK
+```

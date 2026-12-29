@@ -84,7 +84,7 @@ public final class CaptureGuard {
     }
 
     private static final boolean WINDOWS =
-            System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+            System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
 
     /** Cached accessor for the raw GLFW handle inside {@code net.minecraft.client.Window}. */
     private static java.lang.reflect.Method handleAccessor;
@@ -227,7 +227,7 @@ public final class CaptureGuard {
 
     /** Clears any affinity: the window shows up in capture again. */
     public static boolean release(long hwnd) {
-        return applyToHwnd(hwnd, WDA_NONE);
+        return applyToHwnd(hwnd, WDA_NONE) && confirms(hwnd, WDA_NONE);
     }
 
     /** Applies {@code affinity} to the GLFW window handle. */

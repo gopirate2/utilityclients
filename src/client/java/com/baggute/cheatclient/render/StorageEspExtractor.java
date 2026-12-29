@@ -28,7 +28,7 @@ public final class StorageEspExtractor {
     private static final List<Entry> pending = new ArrayList<>();
     /** In-radius, enabled entries for the current frame (scratch; refilled each frame). */
     private static final List<Entry> visible = new ArrayList<>();
-    private static long lastScanMs = 0L;
+    private static long lastScanNs = 0L;
     private static int lastChunkX = Integer.MIN_VALUE;
     private static int lastChunkZ = Integer.MIN_VALUE;
     private static int lastScanRadius = -1;
@@ -46,7 +46,7 @@ public final class StorageEspExtractor {
         found.clear();
         pending.clear();
         visible.clear();
-        lastScanMs = 0L;
+        lastScanNs = 0L;
         lastChunkX = lastChunkZ = Integer.MIN_VALUE;
         lastScanRadius = -1;
         lastLevel = null;
@@ -72,9 +72,10 @@ public final class StorageEspExtractor {
         int cx = center.getX() >> 4;
         int cz = center.getZ() >> 4;
 
-        long now = System.currentTimeMillis();
+        long now = System.nanoTime();
         boolean needScan = radius != lastScanRadius
-                || now - lastScanMs > interval
+                || lastScanNs == 0L
+                || now - lastScanNs > interval * 1_000_000L
                 || cx != lastChunkX
                 || cz != lastChunkZ;
         if (needScan && !scanning) beginScan(center, radius, cx, cz);
@@ -135,7 +136,7 @@ public final class StorageEspExtractor {
         found.addAll(pending);
         pending.clear();
         scanning = false;
-        lastScanMs = System.currentTimeMillis();
+        lastScanNs = System.nanoTime();
     }
 
     private static void collect(LevelChunk chunk, StorageESP mod) {

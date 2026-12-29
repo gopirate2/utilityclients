@@ -33,7 +33,10 @@ public final class WatermarkRenderer {
 
         StringBuilder line = new StringBuilder(watermark.label());
         if (watermark.showFps()) line.append("  ").append(mc.getFps()).append(" fps");
-        if (watermark.showPing()) line.append("  ").append(ping(mc)).append("ms");
+        if (watermark.showPing()) {
+            int ping = ping(mc);
+            line.append("  ").append(ping >= 0 ? ping + "ms" : "--ms");
+        }
         return line.toString();
     }
 

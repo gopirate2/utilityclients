@@ -339,6 +339,15 @@ public class Hud extends Module {
 
     }
 
+    @Override
+    public int resetSettings() {
+        int restored = super.resetSettings();
+        // The reset restores the layout setting string; reload the cached
+        // positions from it so the editor cannot re-save the old coordinates.
+        onConfigLoaded();
+        return restored;
+    }
+
     public double getScale() { return scale.get(); }
     public int getTextColor() { return themed(textColor.get()); }
     public StringSetting getHiddenSetting() { return hiddenModules; }

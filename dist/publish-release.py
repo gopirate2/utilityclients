@@ -114,6 +114,13 @@ def publish(repository, files, metadata, tag, caller=api, notes=None):
             return {'status': 'already published', 'url': release['html_url']}
         raise ValueError('Existing published release is incomplete or does not match local assets; it was preserved')
     if release is None:
+        # GET /releases/tags/<tag> returns 404 for drafts. A retry after a failed
+        # upload must find the draft by tag and resume it, not POST a duplicate tag.
+        listed = caller('GET', base + '?per_page=100')
+        release = next((item for item in (listed or [])
+                        if isinstance(item, dict) and item.get('tag_name') == tag
+                        and item.get('draft')), None)
+    if release is None:
         body = (notes or '').strip() or 'Automatically built client and installer. The setup checks for future verified update packages and preserves saved settings.'
         if not (notes or '').strip() and re.fullmatch(r'\d+\.\d+\.\d+', metadata['version']):
             changelog = Path(__file__).resolve().parents[1] / ('RELEASE-' + metadata['version'] + '.md')

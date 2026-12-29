@@ -159,6 +159,13 @@ follow-up work remains.
 | 149 | release.sh JSON release id, explicit git add pathspecs, reject unknown flags | Tooling | Fixed |
 | 150 | install.ps1 missing SHA256SUMS rejection, install.sh local jar-pair manifest, release.ps1 properties rollback, publish digest compare | Tooling | Fixed |
 | 151 | DeepRepairChecks: independent 120-tick bow simulation asserting full impact position | Tests | Fixed |
+| 152 | AutoCrystal: reach-capped target validation, onInputSuspended reset, player/level reset; AutoCrossbow pause reset; Placement crystal AABB | Combat | Fixed |
+| 153 | Speed: input scale mirrors modifyInput (0.98, UseEffects, SNEAKING_SPEED, raw input magnitude); ContainerMouseHooks release recheck | Movement | Fixed |
+| 154 | CommandAutocomplete token-range suggestions + reflection catch; InventoryCommands shared HttpClient; CaptureGuard isWindows/release read-back; StorageEsp nanoTime | Util/Render | Fixed |
+| 155 | ApexRender trail clear + glow/segment clamps; WatermarkRender --ms; NametagRenderer scan cap | Render | Fixed |
+| 156 | StreamProof non-Windows fallback gating; Hud.resetSettings layout reload | Misc | Fixed |
+| 157 | audit.mjs exclusion/keep-open fixes; java-runtime tar streaming + rename race; bundle-checksums streaming hash | Tooling | Fixed |
+| 158 | HookSpec hash/modifier flags; BridgePatcher loader cache + exact class match; ModMerger identical-host cleanup; publish-release draft resume; release.sh vendor/leftover guard | Injector/Tooling | Fixed |
 
 ## Verification
 

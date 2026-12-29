@@ -42,11 +42,12 @@ public final class NametagRenderer {
 
         Vec3 camera = state.cameraRenderState.pos;
         double rangeSq = tags.getRange() * tags.getRange();
-        int limit = tags.maxEntries();
-        int drawn = 0;
+        int limit = Math.max(0, tags.maxEntries());
+        int examined = 0;
 
         for (Entity entity : mc.level.entitiesForRendering()) {
-            if (drawn >= limit) break;
+            if (examined >= limit) break;
+            examined++;
             if (entity == mc.player) continue;
             if (entity.distanceToSqr(camera) > rangeSq) continue;
 
@@ -60,7 +61,6 @@ public final class NametagRenderer {
 
                 Gizmos.billboardTextOverMob(item, 2, label,
                         tags.itemsColor(), (float) tags.itemsScale()).setAlwaysOnTop();
-                drawn++;
                 continue;
             }
 
@@ -83,7 +83,6 @@ public final class NametagRenderer {
                 Gizmos.billboardTextOverMob(living, 2, label,
                         friend ? FriendsManager.FRIEND_COLOR : tags.mobsColor(),
                         (float) tags.mobsScale()).setAlwaysOnTop();
-                drawn++;
             }
         }
     }

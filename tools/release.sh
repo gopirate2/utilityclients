@@ -60,11 +60,22 @@ injector="injector/build/libs/injector.jar"
 
 echo "[*] committing"
 # Keep build logs and other local-only files out of the release commit.
-git add -A -- \
-    src injector linux dist tools docs native gradle \
+allowlist=(
+    src injector linux dist tools docs native gradle vendor
     build.gradle settings.gradle gradle.properties gradlew gradlew.bat \
     .gitattributes .gitignore README.md LICENSE \
-    ':(exclude)linux/logs' ':(exclude)*.log'
+)
+git add -A -- "${allowlist[@]}" ':(exclude)linux/logs' ':(exclude)*.log'
+# The vendored Baritone jar is embedded by build.gradle, so a tracked edit to it
+# must be committed with the release. Refuse to tag if any tracked change would
+# stay behind outside the allowlist.
+outside="$(git status --porcelain --untracked-files=no -- . \
+    "${allowlist[@]/#/:(exclude)}" ':(exclude)linux/logs' ':(exclude)*.log')"
+if [[ -n "$outside" ]]; then
+    echo "tracked changes remain outside the release allowlist:" >&2
+    printf '%s\n' "$outside" >&2
+    exit 1
+fi
 if git diff --cached --quiet; then
     echo "    nothing to commit"
 else

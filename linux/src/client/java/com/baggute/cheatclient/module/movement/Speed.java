@@ -7,6 +7,9 @@ import com.baggute.cheatclient.module.Module;
 import com.baggute.cheatclient.settings.BoolSetting;
 import com.baggute.cheatclient.settings.DoubleSetting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.component.UseEffects;
 import net.minecraft.world.phys.Vec3;
 
 public class Speed extends Module {
@@ -128,8 +131,21 @@ public class Speed extends Module {
             } else {
                 vanillaAccel = mc.player.isSprinting() ? 0.026 : 0.02;
             }
-            // Player.travel scales the local input vector by 0.98 before moveRelative.
-            vanillaAccel *= 0.98;
+            // 26.2 LocalPlayer.modifyInput scales the input vector: 0.98 base, then
+            // itemUseSpeedMultiplier (UseEffects) while using an item and not riding,
+            // then the SNEAKING_SPEED attribute (0.3 by default) while crouching/crawling.
+            double inputScale = 0.98;
+            if (mc.player.isUsingItem() && !mc.player.isPassenger()) {
+                inputScale *= mc.player.getUseItem()
+                        .getOrDefault(DataComponents.USE_EFFECTS, UseEffects.DEFAULT)
+                        .speedMultiplier();
+            }
+            if (mc.player.isMovingSlowly()) {
+                inputScale *= mc.player.getAttributeValue(Attributes.SNEAKING_SPEED);
+            }
+            // moveRelative consumes the raw keyboard vector, whose magnitude is inputMag;
+            // square-movement normalisation leaves ±1 keyboard vectors unchanged.
+            vanillaAccel *= inputScale * inputMag;
         }
         double writeSpeed = Math.max(0.0, currentSpeed - vanillaAccel);
         Vec3 vel = mc.player.getDeltaMovement();

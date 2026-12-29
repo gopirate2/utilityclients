@@ -210,9 +210,9 @@ const WORLD_PREP = [
 /**
  * Keys the audit may hold during a module's test window.
  *
- * Only `attack` is here on purpose. A held attack changes nothing in the core
- * fingerprint - it does not move the player and it does not touch a block - so any
- * core-field change during the window is still the module's own doing. `use` and
+ * Only `attack` is here on purpose. It does not move the player or touch a block,
+ * but it can kill the summoned zombie and let the player pick up the drop, so the
+ * entity count and inventory/hotbar keys are excluded while it is held. `use` and
  * `forward` are not here: both change blocks or position by themselves and would
  * make every module look alive.
  *
@@ -418,11 +418,13 @@ function fingerprint(state, world) {
   };
 }
 
-function diff(before, after, { includeVolatile = false } = {}) {
+function diff(before, after, { includeVolatile = false, exclude = [] } = {}) {
+  const ignored = new Set(exclude);
   const changed = [];
   const groups = includeVolatile ? ['core', 'volatile'] : ['core'];
   for (const group of groups) {
     for (const key of Object.keys(before[group])) {
+      if (ignored.has(key)) continue;
       // Serialised comparison: `hotbar` is an array and reference equality would
       // report it changed on every single read.
       if (JSON.stringify(before[group][key]) !== JSON.stringify(after[group][key])) {
@@ -612,8 +614,24 @@ async function measureModule(bridge, module, { dwellMs, provision: mayProvision,
   // Health is excluded while a key is held: vanilla damages the target on its own,
   // and counting that as the module's effect would pass a module that does nothing.
   // It is excluded when the audit provoked damage for the same reason, from the other
-  // direction - the drop the audit caused is not the module's doing either.
-  const changed = diff(before, after, { includeVolatile: !holdKey && !provokeDamage });
+  // direction - the drop the audit caused is not the module's doing either. The
+  // hunger effect the audit applies before the baseline drains food and can cost
+  // health during the window, and a held attack can kill the zombie and let its
+  // drop land in the inventory; those keys are the audit's own doing, not a module's.
+  const auditInduced = new Set();
+  if (holdKey) {
+    auditInduced.add('entities');
+    auditInduced.add('inventoryHash');
+    auditInduced.add('hotbar');
+  }
+  if (drainHunger) {
+    auditInduced.add('food');
+    auditInduced.add('health');
+  }
+  const changed = diff(before, after, {
+    includeVolatile: !holdKey && !provokeDamage,
+    exclude: [...auditInduced],
+  });
 
   const ticks = row.ticks ?? 0;
   const renders = row.renders ?? 0;
@@ -926,6 +944,7 @@ async function main() {
 
   let supervisor = null;
   let bridge;
+  let fatal = false;
 
   try {
   if (options.launch) {
@@ -1065,12 +1084,15 @@ async function main() {
 
   if (supervisor && !options.keepOpen) await supervisor.stop();
   process.exitCode = (counts.BROKEN ?? 0) > 0 || (counts.UNKNOWN ?? 0) > 0 || (counts.STUB ?? 0) > 0 ? 1 : 0;
+  } catch (failure) {
+    fatal = true;
+    throw failure;
   } finally {
     if (bridge) {
       for (const key of ['attack', 'use', 'forward', 'back', 'left', 'right', 'jump', 'sprint'])
         await bridge.input(key, false).catch(() => {});
     }
-    if (supervisor && (!options.keepOpen || process.exitCode)) await supervisor.stop();
+    if (supervisor && (!options.keepOpen || fatal)) await supervisor.stop();
   }
 }
 

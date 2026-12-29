@@ -24,6 +24,7 @@ import java.util.Deque;
 public final class ApexRender {
 
     private static final Deque<Vec3> TRAIL = new ArrayDeque<>();
+    private static Object trailLevel;
 
     private ApexRender() {}
 
@@ -31,7 +32,15 @@ public final class ApexRender {
         if (UtilityClient.moduleManager == null) return;
 
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null) return;
+        if (mc.player == null || mc.level == null) {
+            TRAIL.clear();
+            trailLevel = null;
+            return;
+        }
+        if (trailLevel != mc.level) {
+            TRAIL.clear();
+            trailLevel = mc.level;
+        }
 
         if (on("DashTrails")) dashTrails(mc);
         else TRAIL.clear();
@@ -82,14 +91,16 @@ public final class ApexRender {
     /** Outlines obsidian around you so anchor spots read at a glance. */
     private static void obsidianGlow(Minecraft mc) {
         Module settings = ApexSettings.module("ObsidianGlow");
-        int radius = ApexSettings.integer(settings, "radius", 8);
-        int vertical = ApexSettings.integer(settings, "verticalRadius", 4);
-        int maximum = ApexSettings.integer(settings, "maxBlocks", 24);
+        // Clamp render-side too: a preserved or hand-edited profile can outlive setting bounds.
+        int radius = Math.clamp(ApexSettings.integer(settings, "radius", 8), 1, 16);
+        int vertical = Math.clamp(ApexSettings.integer(settings, "verticalRadius", 4), 1, 8);
+        int maximum = Math.max(0, ApexSettings.integer(settings, "maxBlocks", 24));
         BlockPos origin = mc.player.blockPosition();
         int drawn = 0;
+        int remaining = (2 * radius + 1) * (2 * radius + 1) * (2 * vertical + 1);
 
         for (BlockPos pos : BlockPos.betweenClosed(origin.offset(-radius, -vertical, -radius), origin.offset(radius, vertical, radius))) {
-            if (drawn >= maximum) break;
+            if (drawn >= maximum || remaining-- <= 0) break;
             if (!mc.level.getBlockState(pos).is(Blocks.OBSIDIAN)) continue;
 
             box(new Vec3(pos.getX(), pos.getY(), pos.getZ()),
@@ -114,7 +125,7 @@ public final class ApexRender {
             double y = target.getY() + 0.05;
             double z = target.getZ();
             double radius = 0.6 + (1.0 - target.hurtTime / 10.0) * (ApexSettings.number(settings, "radius", 2) - 0.6);
-            int segments = ApexSettings.integer(settings, "segments", 20);
+            int segments = Math.clamp(ApexSettings.integer(settings, "segments", 20), 3, 64);
 
             for (int i = 0; i < segments; i++) {
                 double a1 = (double) i / segments * Math.PI * 2;

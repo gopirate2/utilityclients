@@ -375,6 +375,22 @@ public final class ModMerger {
         }
 
         if (Files.exists(hostJar) && !carriesMergeMarker(hostJar)) {
+            try {
+                if (Files.mismatch(hostJar, backup) == -1) {
+                    // A failed replace or a lost index save can leave the original host
+                    // beside its backup and journal entry; drop both so remove() and a
+                    // later install are not blocked forever by the marker guard.
+                    if (entry != null) {
+                        dropEntry(index, entry);
+                        saveIndex(index);
+                    }
+                    Files.deleteIfExists(backup);
+                    return new Result(true, "cleaned up incomplete merge of " + hostJar.getFileName()
+                            + " — original host left in place; backup removed");
+                }
+            } catch (IOException failure) {
+                return new Result(false, "cleanup failed: " + describe(failure));
+            }
             return new Result(false, "refusing to overwrite " + hostJar.getFileName()
                     + " — it no longer carries the merge marker; backup kept at " + backup);
         }

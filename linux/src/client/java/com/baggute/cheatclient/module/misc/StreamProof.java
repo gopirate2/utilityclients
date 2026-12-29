@@ -102,8 +102,9 @@ public final class StreamProof extends Module {
      * treated as sensitive by the world-space layers.
      */
     public static boolean hidingFromCapture() {
-        return hiding || (moduleEnabled && fallbackAllowed
-                && !com.baggute.cheatclient.stealth.ScreenBypass.gameExclusionLive());
+        return CaptureGuard.isWindows()
+                && (hiding || (moduleEnabled && fallbackAllowed
+                        && !com.baggute.cheatclient.stealth.ScreenBypass.gameExclusionLive()));
     }
 
     /**
@@ -168,7 +169,7 @@ public final class StreamProof extends Module {
             verifyTicks = 0;
             return;
         }
-        fallbackAllowed = excludeWindow.get() && hideWhenUnsupported.get();
+        fallbackAllowed = CaptureGuard.isWindows() && excludeWindow.get() && hideWhenUnsupported.get();
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.getWindow() == null) return;
 
@@ -195,7 +196,8 @@ public final class StreamProof extends Module {
             // recorder cannot see.
             releaseOwned(window);
             hiding = false;
-            overlayWanted = hideWhenUnsupported.get() && excludeWindow.get() && !CaptureGuard.supported();
+            overlayWanted = CaptureGuard.isWindows() && hideWhenUnsupported.get()
+                    && excludeWindow.get() && !CaptureGuard.supported();
             return;
         }
 
@@ -311,7 +313,7 @@ public final class StreamProof extends Module {
         // First statement: the window hook reads this before it resolves a handle, so
         // the flag has to be true before any application can be attempted.
         moduleEnabled = true;
-        fallbackAllowed = excludeWindow.get() && hideWhenUnsupported.get();
+        fallbackAllowed = CaptureGuard.isWindows() && excludeWindow.get() && hideWhenUnsupported.get();
         hiding = false;
         overlayWanted = false;
         excluded = false;
@@ -331,7 +333,7 @@ public final class StreamProof extends Module {
             UtilityClient.LOGGER.warn("[StreamProof] window exclusion unavailable here;"
                     + " the overlay window carries the HUD instead");
             StealthConfig.get().setAffinityState(false, 0L);
-            overlayWanted = hideWhenUnsupported.get() && excludeWindow.get();
+            overlayWanted = CaptureGuard.isWindows() && hideWhenUnsupported.get() && excludeWindow.get();
         }
         UtilityClient.LOGGER.info("[StreamProof] enabled");
     }

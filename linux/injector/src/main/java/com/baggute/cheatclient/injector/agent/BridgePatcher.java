@@ -51,6 +51,10 @@ final class BridgePatcher {
         if (!found || !HookLinkage.ready(gameLoader)) return 0;
 
         BridgeTransformer transformer = ACTIVE.get(inst);
+        if (transformer != null && transformer.gameLoader != gameLoader) {
+            inst.removeTransformer(transformer);
+            transformer = null;
+        }
         if (transformer == null) {
             transformer = new BridgeTransformer(gameLoader);
             inst.addTransformer(transformer, true);
@@ -200,7 +204,8 @@ final class BridgePatcher {
     private static int slotOf(MethodNode method, String simpleName) {
         int slot = (method.access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
         for (Type argument : Type.getArgumentTypes(method.desc)) {
-            if (argument.getClassName().endsWith(simpleName)) return slot;
+            String className = argument.getClassName();
+            if (className.substring(className.lastIndexOf('.') + 1).equals(simpleName)) return slot;
             slot += argument.getSize();
         }
         return -1;

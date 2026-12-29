@@ -87,7 +87,14 @@ public final class AutoCrossbow extends Module {
             ownedUse = null;
             return;
         }
-        if (mc.gui.screen() != null || mc.isPaused()) return;
+        if (mc.gui.screen() != null || mc.isPaused()) {
+            // Screen/pause stops ticking mid-shot: drop the pending fire and put the
+            // view back now so the saved miss offset cannot outlive the pause.
+            pendingFire = requested = false;
+            restoreAim(mc);
+            rotationDirty = false;
+            return;
+        }
         if (pendingFire) {
             ItemStack held = mc.player.getMainHandItem();
             if (!ModuleUtils.matches(held, "crossbow") || !CrossbowItem.isCharged(held)) {
@@ -206,5 +213,15 @@ public final class AutoCrossbow extends Module {
         pendingFire = requested = false;
         ownedUse = null;
         rotationDirty = false;
+    }
+
+    /** Snap the view back to the pre-miss aim while a miss offset is live. */
+    private void restoreAim(Minecraft mc) {
+        if (rotationDirty && mc.player != null
+                && (mc.player.getYRot() != savedYaw || mc.player.getXRot() != savedPitch)) {
+            mc.player.setYRot(savedYaw);
+            mc.player.setXRot(savedPitch);
+            com.baggute.cheatclient.util.Stealth.markRotation();
+        }
     }
 }

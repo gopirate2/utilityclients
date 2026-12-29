@@ -38,7 +38,9 @@ public final class CommandAutocomplete {
         else if (parts.length == 3 && root.equals("drop")) {
             var values = new ArrayList<>(items); values.add("held"); choices = values;
         }
-        var builder = new SuggestionsBuilder(text.substring(0, cursor), start);
+        int tokenEnd = cursor;
+        while (tokenEnd < text.length() && !Character.isWhitespace(text.charAt(tokenEnd))) tokenEnd++;
+        var builder = new SuggestionsBuilder(text.substring(0, tokenEnd), start);
         String prefix = before.substring(start).toLowerCase(Locale.ROOT);
         choices.stream().distinct().sorted(String.CASE_INSENSITIVE_ORDER)
             .filter(value -> value.toLowerCase(Locale.ROOT).startsWith(prefix)).limit(100).forEach(builder::suggest);
@@ -85,7 +87,7 @@ public final class CommandAutocomplete {
                 suggest(text, input.getCursorPosition(), players, items)));
             owner.showSuggestions(false);
             return true;
-        } catch (ReflectiveOperationException failure) { ClientErrors.report("command autocomplete", failure); return false; }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { ClientErrors.report("command autocomplete", failure); return false; }
     }
 
     /** Poll only when injected after vanilla screens were loaded. Never resets Tab cycling. */
@@ -99,6 +101,6 @@ public final class CommandAutocomplete {
             if (lastScreen == screen && lastText.equals(text) && cursor == lastCursor) return;
             lastScreen = screen; lastText = text; lastCursor = cursor;
             update((CommandSuggestions) field(ChatScreen.class, "commandSuggestions").get(screen), input);
-        } catch (ReflectiveOperationException failure) { ClientErrors.report("late command autocomplete", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { ClientErrors.report("late command autocomplete", failure); }
     }
 }

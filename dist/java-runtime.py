@@ -62,9 +62,13 @@ def provision(base):
         unpacked = work / 'unpacked'
         unpacked.mkdir()
         with tarfile.open(archive) as tar:
-            members = tar.getmembers()
             total = 0
-            for member in members:
+            count = 0
+            links = set()
+            for member in tar:
+                count += 1
+                if count > 20000:
+                    raise ValueError('Runtime archive has too many entries')
                 name = posixpath.normpath(member.name)
                 if name.startswith('/') or name == '..' or name.startswith('../') or '\\' in name:
                     raise ValueError('Invalid runtime archive path')
@@ -74,23 +78,24 @@ def provision(base):
                     target = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname) if member.issym() else member.linkname)
                     if target.startswith('/') or target == '..' or target.startswith('../'):
                         raise ValueError('Runtime archive link escapes installation')
+                # Reject symlink traversal even if a later member points through a link.
+                parent = posixpath.dirname(name)
+                while parent and parent != '.':
+                    if parent in links:
+                        raise ValueError('Runtime archive writes through a link')
+                    parent = posixpath.dirname(parent)
                 total += member.size
                 if total > 1024 * 1024 * 1024:
                     raise ValueError('Unpacked runtime exceeds size limit')
-            # Reject symlink traversal even if a subsequent member points through a link.
-            links = {posixpath.normpath(m.name) for m in members if m.issym() or m.islnk()}
-            for member in members:
-                parents = Path(posixpath.normpath(member.name)).parents
-                if any(str(parent).replace('\\', '/') in links for parent in parents):
-                    raise ValueError('Runtime archive writes through a link')
-            for member in members:
+                if member.issym() or member.islnk():
+                    links.add(name)
                 tar.extract(member, unpacked, set_attrs=True)
         homes = [p.parent.parent for p in unpacked.glob('*/bin/java') if p.is_file()]
         if len(homes) != 1:
             raise ValueError('Runtime archive has no unique Java home')
         try:
             homes[0].rename(installed)
-        except FileExistsError:
+        except OSError:
             if not (installed / 'bin/java').is_file():
                 raise
         return installed

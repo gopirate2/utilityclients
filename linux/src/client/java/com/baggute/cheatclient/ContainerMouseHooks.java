@@ -35,6 +35,13 @@ public final class ContainerMouseHooks {
     }
     public static void clear() { DRAGS.clear(); }
 
+    /** The same gate applies to press, drag and release; mid-drag changes revoke the drag. */
+    private static boolean allows(MouseTweaks tweaks, MouseButtonEvent event) {
+        return tweaks.isEnabled()
+                && tweaks.allowsButton(event.button())
+                && (!tweaks.requiresShift() || (event.modifiers() & GLFW.GLFW_MOD_SHIFT) != 0);
+    }
+
     /** 0 = press, 1 = drag, 2 = release. */
     public static boolean handle(Object screen, Object input, int phase) {
         if (phase == 2) {
@@ -45,7 +52,13 @@ public final class ContainerMouseHooks {
                 // sequence on release, never a per-slot click while dragging.
                 // A drag revoked mid-way (Shift released, module disabled) must not
                 // still send the QUICK_CRAFT sequence on release.
-                if (drag.button == 1 && !drag.cancelled && !drag.craftSlots.isEmpty()) dischargeRightDrag(screen, drag);
+                if (drag.button == 1 && !drag.cancelled && !drag.craftSlots.isEmpty()
+                        && !UtilityClient.isUnloaded() && UtilityClient.moduleManager != null) {
+                    var module = UtilityClient.moduleManager.getByName("MouseTweaks");
+                    if (module instanceof MouseTweaks tweaks && allows(tweaks, event)) {
+                        dischargeRightDrag(screen, drag);
+                    }
+                }
                 return drag.owned;
             }
             return false;
@@ -54,9 +67,7 @@ public final class ContainerMouseHooks {
                 || UtilityClient.isUnloaded() || UtilityClient.moduleManager == null) return false;
         var module = UtilityClient.moduleManager.getByName("MouseTweaks");
         Drag previous = DRAGS.get(screen);
-        if (!(module instanceof MouseTweaks tweaks) || !tweaks.isEnabled()
-                || !tweaks.allowsButton(event.button())
-                || (tweaks.requiresShift() && (event.modifiers() & GLFW.GLFW_MOD_SHIFT) == 0)) {
+        if (!(module instanceof MouseTweaks tweaks) || !allows(tweaks, event)) {
             if (previous != null) previous.cancelled = true;
             return phase == 1 && previous != null && previous.owned;
         }

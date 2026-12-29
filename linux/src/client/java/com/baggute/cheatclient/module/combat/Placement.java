@@ -121,8 +121,8 @@ public final class Placement {
                     if (mc.level.getBlockState(p.below()).canBeReplaced()) continue;
                     if (!inRange(mc, p)) continue;
                     net.minecraft.world.phys.AABB volume = new net.minecraft.world.phys.AABB(
-                            p.getX(), p.getY() + 1, p.getZ(),
-                            p.getX() + 1, p.getY() + 3, p.getZ() + 1);
+                            p.getX(), p.getY(), p.getZ(),
+                            p.getX() + 1, p.getY() + 2, p.getZ() + 1);
                     if (!mc.level.getEntities((Entity) null, volume).isEmpty()) continue;
                     double dist = p.distSqr(center);
                     if (dist > range * range) continue;
