@@ -1006,3 +1006,53 @@ gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r19a.log)
 ```
+
+## 22. Round-28 audit (apex, config, testing, injector capture/remote, combat)
+
+### Apex
+- `SafeAnchor`: the hard-coded `dimension() != Level.NETHER` skip was wrong — 26.2
+  `RespawnAnchorBlock.useWithoutItem` explodes when `RESPAWN_ANCHOR_WORKS` is false (Overworld
+  and End; true in the Nether) and `BlockBehaviour.attack` has no detonation path. The fix now
+  reads the authoritative environment attribute at the anchor (also honouring custom dimension
+  types) instead of a dimension constant.
+- `ApexImpl` item release uses `Stealth.releaseUsingItemOrQueue` in cleanup and pause/screen
+  branches and clears `state.use`. `AutoElytra` records the displaced chest stack, restores
+  only if the chest/hotbar still match, retries refused swaps via a bounded pending list.
+  `AutoHeal` records the source/hotbar slot and displaced stack for its inventory fallback and
+  queues owed restores. InstaCatch/PearlCatch require both wind charge and ender pearl before
+  starting, `finishOwned` on timeout, and only reset phase on success. `ChestSteal` whitelists
+  storage-backed menus (Chest/Shulker/Dispenser/Hopper/Crafter). `answeredPearls` is a bounded
+  LRU (64).
+
+### Config / testing
+- `ShareCode`: `applySnapshot` moved inside the rollback try (false now throws so both snapshots
+  roll back); `loadFromFile` uses the bounded `prepareFile` path; Base64 strict decoder.
+  `KitManager`: per-row decode skips malformed rows with numeric slot/itemId/count checks;
+  `sanitize` rejects names that change under sanitisation and Windows reserved device names.
+- `ComboRegressionChecks`: stage-0 wait uses `Math.abs(y-301.0) > 0.1`; module/setting restore
+  runs in `finally` even without a player; Run construction inside try. `TestBridge`: port range
+  validation and pool/server cleanup on start failure; loopback Host/peer and no-Origin checks
+  (403 otherwise), `/shutdown` POST-only. `ModuleStats`: immutable error snapshot in an
+  `AtomicReference`.
+
+### Injector / combat
+- `CaptureHider`: handles are removed from `MARKED` only after a confirmed release; failed
+  releases retained for retry; `setEnabled`/`applyTo`/`releaseFrom` synchronised with
+  `revealNow`/`hideNow`.
+- `RemoteClient`: metadata reads throw when the cap is exceeded; cleanup `IOException`s no
+  longer mask a committed install. `ClientJar`: unreadable manifest falls back to
+  `fabric.mod.json`; `describe(null)` returns an "unavailable" record instead of NPE.
+- `AutoBreachSwap`/`AutoStunSlam`/`AutoMace`: player/world ownership tracking and full state
+  reset on null/identity change; `AutoStunSlam` holds the mace for the full swap window.
+  `AutoPearlCatch`: unseen pearls are matched to the active prediction by owner/level/tick and
+  stale heads discarded while delayed-pearl absorption is preserved.
+
+Verification after round 28:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r19b.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r19b.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r19b.log)
+```

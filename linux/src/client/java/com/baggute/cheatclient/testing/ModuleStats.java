@@ -4,6 +4,7 @@ package com.baggute.cheatclient.testing;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Per-module liveness counters for the automated audit.
@@ -28,19 +29,40 @@ public final class ModuleStats {
 
     /** One module's counters. Read by the bridge, written by the tick loop. */
     public static final class Counters {
+        /**
+         * Error count and last error published as one immutable value so a reader
+         * never observes a count without its matching message and timestamp.
+         */
+        public record ErrorSnapshot(long count, long at, String message) {}
+
+        private static final ErrorSnapshot NO_ERROR = new ErrorSnapshot(0L, 0L, null);
+
         private final AtomicLong ticks = new AtomicLong();
         private final AtomicLong renders = new AtomicLong();
-        private final AtomicLong errors = new AtomicLong();
         private final AtomicLong enabledAt = new AtomicLong();
-        private volatile String lastError;
-        private volatile long lastErrorAt;
+        private final AtomicReference<ErrorSnapshot> error = new AtomicReference<>(NO_ERROR);
 
         public long ticks() { return ticks.get(); }
         public long renders() { return renders.get(); }
-        public long errors() { return errors.get(); }
+        public long errors() { return error.get().count(); }
         public long enabledAt() { return enabledAt.get(); }
-        public String lastError() { return lastError; }
-        public long lastErrorAt() { return lastErrorAt; }
+        public String lastError() { return error.get().message(); }
+        public long lastErrorAt() { return error.get().at(); }
+
+        /** Count and details from the same snapshot. */
+        public ErrorSnapshot errorSnapshot() { return error.get(); }
+
+        private void recordError(String message) {
+            long at = System.currentTimeMillis();
+            error.updateAndGet(previous -> new ErrorSnapshot(previous.count() + 1, at, message));
+        }
+
+        private void clear() {
+            ticks.set(0L);
+            renders.set(0L);
+            error.set(NO_ERROR);
+            enabledAt.set(0L);
+        }
     }
 
     private static final Map<String, Counters> STATS = new ConcurrentHashMap<>();
@@ -72,18 +94,16 @@ public final class ModuleStats {
 
     /** A module's hook threw. The message is kept because the audit reports it. */
     public static void error(String module, Throwable failure) {
-        Counters counters = of(module);
-        counters.errors.incrementAndGet();
-        counters.lastErrorAt = System.currentTimeMillis();
+        String message;
         if (failure == null) {
-            counters.lastError = "unknown";
-            return;
+            message = "unknown";
+        } else {
+            message = failure.getClass().getSimpleName();
+            if (failure.getMessage() != null && !failure.getMessage().isBlank()) {
+                message += ": " + failure.getMessage();
+            }
         }
-        String message = failure.getClass().getSimpleName();
-        if (failure.getMessage() != null && !failure.getMessage().isBlank()) {
-            message += ": " + failure.getMessage();
-        }
-        counters.lastError = message;
+        of(module).recordError(message);
     }
 
     /** Marks the moment a module was switched on, so the audit can bound a window. */
@@ -102,13 +122,7 @@ public final class ModuleStats {
     public static void reset(String module) {
         // Never create an entry just to zero it: the bridge accepts arbitrary names.
         Counters counters = STATS.get(module);
-        if (counters == null) return;
-        counters.ticks.set(0L);
-        counters.renders.set(0L);
-        counters.errors.set(0L);
-        counters.lastError = null;
-        counters.lastErrorAt = 0L;
-        counters.enabledAt.set(0L);
+        if (counters != null) counters.clear();
     }
 
     /** Every module name that has counters, for the bridge's full dump. */

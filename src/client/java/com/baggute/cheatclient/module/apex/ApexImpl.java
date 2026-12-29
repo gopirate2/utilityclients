@@ -48,14 +48,35 @@ public final class ApexImpl {
     private static final Map<String, Owned> OWNED = new HashMap<>();
     private static final Map<Module, java.util.Set<String>> DELEGATES = new java.util.IdentityHashMap<>();
     private static final java.util.Set<Module> ENABLED_BY_US = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** Refused restores kept for the next legal tick; their module may already be off. */
+    private static final java.util.List<Owned> PENDING_ELYTRA = new java.util.ArrayList<>();
+    private static final java.util.List<Owned> PENDING_HEAL = new java.util.ArrayList<>();
+    /** How long an inventory swap may wait for the server echo before it is treated as lost. */
+    private static final int RESTORE_WAIT_TICKS = 60;
+
+    /** Recent pearls already answered. LRU-capped so a long session cannot retain every UUID. */
+    private static final class RecentPearls extends java.util.LinkedHashMap<java.util.UUID, Boolean> {
+        RecentPearls() { super(16, 0.75f, true); }
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<java.util.UUID, Boolean> eldest) {
+            return size() > 64;
+        }
+        boolean seen(java.util.UUID id) { return containsKey(id); }
+        void remember(java.util.UUID id) { put(id, Boolean.TRUE); }
+    }
+
     private static final class Owned {
         int originalSlot = -1, selectedSlot = -1, pearlPhase, phaseTicks, phase, targetId = -1;
-        final java.util.Set<java.util.UUID> answeredPearls = new java.util.HashSet<>();
+        final RecentPearls answeredPearls = new RecentPearls();
         net.minecraft.client.player.LocalPlayer owner;
         net.minecraft.client.multiplayer.ClientLevel level;
         BlockPos breaking, fluidPos, crystalBase;
         int placedTick, nextLavaTick, nextActionTick;
-        int elytraSlot = -1;
+        int elytraSlot = -1, elytraWaitTicks;
+        ItemStack elytraDisplaced, elytraChestExpected;
+        int healSourceSlot = -1, healHotbarSlot = -1, healWaitTicks;
+        boolean healOwed;
+        ItemStack healDisplaced, healPulled;
+        int pendingRestoreTicks;
         boolean confirmedLava;
         ItemStack use;
         boolean sprint;
@@ -77,23 +98,27 @@ public final class ApexImpl {
         PREV.remove(name);
         if (name.equals("Backtrack")) cleanupStep(name, "backtrack", com.baggute.cheatclient.module.combat.BacktrackBuffer::flush);
         Minecraft mc = Minecraft.getInstance();
+        if (mc != null) drainPendingRestores(mc);
         Owned state = OWNED.remove(name);
         if (state != null && mc != null && mc.player != null && mc.player == state.owner && mc.level == state.level) {
             if (state.alienRestore) { mc.player.setYRot(state.alienYaw); mc.player.setXRot(state.alienPitch); }
             cleanupStep(name, "breaking", () -> cancelBreak(mc, state));
             if (state.use != null && mc.gameMode != null && mc.player.isUsingItem()
-                    && mc.player.getUseItem() == state.use) cleanupStep(name, "using item", () -> Stealth.releaseUsingItem(mc));
+                    && mc.player.getUseItem() == state.use)
+                cleanupStep(name, "using item", () -> Stealth.releaseUsingItemOrQueue(mc));
+            state.use = null;
             if (state.originalSlot >= 0 && mc.player.getInventory().getSelectedSlot() == state.selectedSlot)
                 cleanupStep(name, "slot", () -> Stealth.restoreSlot(mc, state.originalSlot));
             if (state.sprint)
                 cleanupStep(name, "sprint", () -> Stealth.setSprinting(mc, false));
-            if (state.elytraSlot >= 0
-                    && !ModuleUtils.matches(mc.player.getItemBySlot(EquipmentSlot.CHEST), "elytra")) {
-                int elytraSlot = state.elytraSlot;
-                if (ModuleUtils.matches(mc.player.getInventory().getItem(elytraSlot), "elytra"))
-                    cleanupStep(name, "elytra", () -> Stealth.swapSlot(mc, 6, elytraSlot,
-                            net.minecraft.world.inventory.ContainerInput.SWAP));
-            }
+            if (state.elytraSlot >= 0)
+                cleanupStep(name, "elytra", () -> {
+                    if (!attemptElytraRestore(mc, state)) queuePendingRestore(PENDING_ELYTRA, state);
+                });
+            if (state.healSourceSlot >= 0)
+                cleanupStep(name, "heal swap", () -> {
+                    if (!attemptHealRestore(mc, state)) queuePendingRestore(PENDING_HEAL, state);
+                });
             if (name.equals("Snaptap")) {
                 for (net.minecraft.client.KeyMapping key : new net.minecraft.client.KeyMapping[]{
                         mc.options.keyUp, mc.options.keyDown, mc.options.keyLeft, mc.options.keyRight})
@@ -113,6 +138,34 @@ public final class ApexImpl {
     private static void cleanupStep(String name, String step, Runnable operation) {
         try { operation.run(); }
         catch (Throwable failure) { com.baggute.cheatclient.util.ClientErrors.report(name + "/cleanup/" + step, failure); }
+    }
+
+    private static void queuePendingRestore(java.util.List<Owned> queue, Owned state) {
+        if (!queue.contains(state) && queue.size() < 4) queue.add(state);
+    }
+
+    /** Retries inventory restores refused during teardown; bounded so nothing lingers forever. */
+    private static void drainPendingRestores(Minecraft mc) {
+        if (mc == null || mc.player == null || mc.level == null || mc.gameMode == null) {
+            PENDING_ELYTRA.clear();
+            PENDING_HEAL.clear();
+            return;
+        }
+        if (PENDING_ELYTRA.isEmpty() && PENDING_HEAL.isEmpty()) return;
+        if (mc.gui.screen() != null || mc.isPaused()
+                || mc.player.containerMenu != mc.player.inventoryMenu) return;
+        for (var it = PENDING_ELYTRA.iterator(); it.hasNext(); ) {
+            Owned pending = it.next();
+            if (pending.owner != mc.player || pending.level != mc.level
+                    || ++pending.pendingRestoreTicks > 200) { it.remove(); continue; }
+            if (attemptElytraRestore(mc, pending)) it.remove();
+        }
+        for (var it = PENDING_HEAL.iterator(); it.hasNext(); ) {
+            Owned pending = it.next();
+            if (pending.owner != mc.player || pending.level != mc.level
+                    || ++pending.pendingRestoreTicks > 200) { it.remove(); continue; }
+            if (attemptHealRestore(mc, pending)) it.remove();
+        }
     }
 
     private static boolean selectSlot(Minecraft mc, int slot) {
@@ -184,6 +237,7 @@ public final class ApexImpl {
         String name = module.entry();
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gameMode == null) { cleanup(name); return; }
+        drainPendingRestores(mc);
         if (!com.baggute.cheatclient.util.PhysicalInput.focused(mc)) { cleanup(name); return; }
         Owned session = OWNED.computeIfAbsent(name, k -> new Owned());
         if (session.owner != null && (session.owner != mc.player || session.level != mc.level)) {
@@ -200,8 +254,11 @@ public final class ApexImpl {
                 mc.player.setYRot(state.alienYaw); mc.player.setXRot(state.alienPitch); state.alienRestore = false;
             }
             if (state != null) cancelBreak(mc, state);
-            if (state != null && state.use != null && mc.player.isUsingItem()
-                    && mc.player.getUseItem() == state.use) Stealth.releaseUsingItem(mc);
+            if (state != null && state.use != null) {
+                if (mc.player.isUsingItem() && mc.player.getUseItem() == state.use)
+                    Stealth.releaseUsingItemOrQueue(mc);
+                state.use = null;
+            }
             return;
         }
 
@@ -529,7 +586,11 @@ public final class ApexImpl {
         // The elytra comes back as soon as AutoMace has landed its hit (its click
         // ownership drops while its attack cooldown runs).
         if (st.elytraSlot >= 0) {
-            if (!autoMaceReady(mc)) restoreElytra(mc, st);
+            // A swap that never echoed leaves the elytra on the chest: let the
+            // bounded wait clear it so the next tick can try the drop again.
+            if (!autoMaceReady(mc)
+                    || ModuleUtils.matches(mc.player.getItemBySlot(EquipmentSlot.CHEST), "elytra"))
+                attemptElytraRestore(mc, st);
             return;
         }
         Player t = target(mc, number("range", 4.0));
@@ -543,8 +604,15 @@ public final class ApexImpl {
             ItemStack stack = mc.player.getInventory().getItem(slot);
             if (stack.isEmpty() || (!ModuleUtils.matches(stack, "elytra")
                     && stack.getItem().toString().contains("chestplate"))) {
+                // Remember both sides of the swap so a later cleanup can tell our
+                // equipment apart from a chestplate the player equipped meanwhile.
+                ItemStack elytra = mc.player.getItemBySlot(EquipmentSlot.CHEST).copy();
+                ItemStack chest = stack.copy();
                 if (Stealth.swapSlot(mc, 6, slot, net.minecraft.world.inventory.ContainerInput.SWAP)) {
                     st.elytraSlot = slot;
+                    st.elytraDisplaced = elytra;
+                    st.elytraChestExpected = chest;
+                    st.elytraWaitTicks = 0;
                     st.nextActionTick = tick + 10;
                 }
                 return; // wait for the equipment update before checking gliding again
@@ -560,16 +628,46 @@ public final class ApexImpl {
                 && autoMace.isEnabled() && autoMace.ownsClick(mc);
     }
 
-    private static void restoreElytra(Minecraft mc, Owned st) {
+    /**
+     * Puts the elytra back only while the chest and hotbar still hold what our
+     * swap left there. A refused swap is retried by the caller on the next tick;
+     * a swap the server never confirmed is abandoned rather than forced.
+     *
+     * @return true when the restore is finished or abandoned, false when it should retry
+     */
+    private static boolean attemptElytraRestore(Minecraft mc, Owned st) {
         int slot = st.elytraSlot;
-        if (slot < 0 || slot > 8) { st.elytraSlot = -1; return; }
-        if (ModuleUtils.matches(mc.player.getItemBySlot(EquipmentSlot.CHEST), "elytra")
-                || !ModuleUtils.matches(mc.player.getInventory().getItem(slot), "elytra")) {
-            st.elytraSlot = -1;
-            return;
+        if (slot < 0 || slot > 8) { clearElytra(st); return true; }
+        // Slot 6 is the chest only in the player's own inventory menu.
+        if (mc.player.containerMenu != mc.player.inventoryMenu) return false;
+        ItemStack chest = mc.player.getItemBySlot(EquipmentSlot.CHEST);
+        ItemStack hotbar = mc.player.getInventory().getItem(slot);
+        if (st.elytraChestExpected != null && st.elytraDisplaced != null
+                && ItemStack.matches(chest, st.elytraChestExpected)
+                && ItemStack.matches(hotbar, st.elytraDisplaced)) {
+            if (Stealth.swapSlot(mc, 6, slot, net.minecraft.world.inventory.ContainerInput.SWAP)) {
+                clearElytra(st);
+                return true;
+            }
+            return false;
         }
-        if (Stealth.swapSlot(mc, 6, slot, net.minecraft.world.inventory.ContainerInput.SWAP))
-            st.elytraSlot = -1;
+        if (st.elytraChestExpected != null && st.elytraDisplaced != null
+                && ItemStack.matches(chest, st.elytraDisplaced)
+                && ItemStack.matches(hotbar, st.elytraChestExpected)) {
+            // Our swap has not echoed yet; if it never lands the original gear is intact.
+            if (++st.elytraWaitTicks > RESTORE_WAIT_TICKS) { clearElytra(st); return true; }
+            return false;
+        }
+        // Someone changed the armour or the stashed elytra: never overwrite them.
+        clearElytra(st);
+        return true;
+    }
+
+    private static void clearElytra(Owned st) {
+        st.elytraSlot = -1;
+        st.elytraWaitTicks = 0;
+        st.elytraDisplaced = null;
+        st.elytraChestExpected = null;
     }
 
     private static int breachMace(Minecraft mc) {
@@ -610,6 +708,13 @@ public final class ApexImpl {
         Owned state = owned();
         int cycle = integer("cycleTicks", 4);
         if (tick < state.nextActionTick) return;
+        // A catch is only worth starting when the wind charge to catch with is
+        // present: otherwise the pearl would be thrown and never answered, then
+        // thrown again on the next timeout.
+        if (!hasItem(mc, "ender_pearl") || !hasItem(mc, "wind_charge")) {
+            finishOwned(mc, state);
+            return;
+        }
         if (++state.phaseTicks > Math.max(80, cycle * 4)) { finishOwned(mc, state); return; }
         // Keep the phase while an equip or rotation consumes a tick. A fixed
         // tick-modulo schedule alternated slots forever without using either item.
@@ -675,11 +780,11 @@ public final class ApexImpl {
         if (!hasItem(mc, "wind_charge")) return;
         for (Entity e : mc.level.entitiesForRendering()) {
             if (!(e instanceof net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl pearl)
-                    || pearl.getOwner() == mc.player || owned().answeredPearls.contains(pearl.getUUID())) continue;
+                    || pearl.getOwner() == mc.player || owned().answeredPearls.seen(pearl.getUUID())) continue;
             if (e.distanceToSqr(mc.player) > Math.pow(number("range", 10), 2)) continue;
             if (!select(mc, "wind_charge")) return;
             if (!rotate(mc, e.position())) return;
-            if (due(tick, 2) && use(mc)) owned().answeredPearls.add(pearl.getUUID());
+            if (due(tick, 2) && use(mc)) owned().answeredPearls.remember(pearl.getUUID());
             return;
         }
     }
@@ -824,14 +929,18 @@ public final class ApexImpl {
     private static void safeAnchor(Minecraft mc, int tick) {
         Player t = target(mc, number("range", 4.0));
         if (t == null) return;
-        // A charged anchor in the Nether only sets spawn; it never detonates
-        // and keeps its charge, so use-on-block every tick would loop forever.
-        if (mc.level.dimension() == net.minecraft.world.level.Level.NETHER) return;
+        // Vanilla keeps the charge without exploding wherever the environment
+        // attribute says respawn anchors work (the Nether); using it there only
+        // sets spawn, so skip those dimensions. Elsewhere the same use detonates.
+        BlockPos probe = Placement.findAnchor(mc, t.blockPosition(), integer("searchRadius", 2));
+        if (mc.level.environmentAttributes().getValue(
+                net.minecraft.world.attribute.EnvironmentAttributes.RESPAWN_ANCHOR_WORKS,
+                probe != null ? probe : t.blockPosition())) return;
 
         // Charge the anchor already standing near the target; findSpot only ever
         // returns empty cells, so the old "already there" test was unreachable and
         // the module just spammed new anchors.
-        BlockPos anchor = Placement.findAnchor(mc, t.blockPosition(), integer("searchRadius", 2));
+        BlockPos anchor = probe;
         if (anchor == null) {
             BlockPos spot = Placement.findSpot(mc, t.blockPosition(), integer("searchRadius", 2));
             if (spot != null) usePlacement(mc, "respawn_anchor", spot.below(), false);
@@ -893,7 +1002,14 @@ public final class ApexImpl {
 
     private static void pearlCatch(Minecraft mc, int tick) {
         Owned state = owned();
-        if (++state.phaseTicks > integer("timeoutTicks", 80)) { state.pearlPhase = 0; state.phaseTicks = 0; return; }
+        if (!hasItem(mc, "ender_pearl") || !hasItem(mc, "wind_charge")) {
+            if (finishOwned(mc, state)) { state.pearlPhase = 0; state.phaseTicks = 0; }
+            return;
+        }
+        if (++state.phaseTicks > integer("timeoutTicks", 80)) {
+            if (finishOwned(mc, state)) state.pearlPhase = 0;
+            return;
+        }
         if (state.pearlPhase == 0) {
             if (!select(mc, "ender_pearl")) return;
             if (use(mc)) { state.pearlPhase = 1; state.phaseTicks = 0; }
@@ -925,7 +1041,7 @@ public final class ApexImpl {
             if (!(entity instanceof net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl pearl)
                     || pearl.getOwner() == mc.player || pearl.getOwner() == null
                     || com.baggute.cheatclient.friends.FriendsManager.isFriend(pearl.getOwner())
-                    || state.answeredPearls.contains(pearl.getUUID())
+                    || state.answeredPearls.seen(pearl.getUUID())
                     || pearl.distanceToSqr(mc.player) > Math.pow(number("range", 30.0), 2)) continue;
             if (!selectExact(mc, net.minecraft.world.item.Items.ENDER_PEARL)) return;
             Vec3 eye = mc.player.getEyePosition();
@@ -934,7 +1050,7 @@ public final class ApexImpl {
             Vec3 launch = com.baggute.cheatclient.util.ProjectileMath.launchTo(
                     pearlLanding(mc, pearl).subtract(eye.add(0, -0.1, 0)), inherited, 1.5, 0.99f, 0.03, 120);
             if (launch == null || !rotate(mc, eye.add(launch.scale(20)))) return;
-            if (use(mc)) { state.answeredPearls.add(pearl.getUUID()); state.phase = 1; }
+            if (use(mc)) { state.answeredPearls.remember(pearl.getUUID()); state.phase = 1; }
             return;
         }
     }
@@ -1147,10 +1263,16 @@ public final class ApexImpl {
     private static void autoHeal(Minecraft mc, int tick) {
         Owned state = owned();
         if (mc.player.isUsingItem()) return; // preserve an existing human or owned drink
-        if (state.use != null) { state.use = null; restoreHealSlot(mc, state); }
+        if (state.use != null) {
+            state.use = null;
+            state.healOwed = state.healSourceSlot >= 0;
+            if (!restoreHealSlot(mc, state)) return; // swap refused this tick: retry next
+        } else if (state.healOwed && !restoreHealSlot(mc, state)) return;
         float max = Math.max(1f, mc.player.getMaxHealth());
         if (mc.player.getHealth() / max > number("healthPercent", 50) / 100.0) {
-            restoreHealSlot(mc, state); return;
+            state.healOwed = state.healSourceSlot >= 0;
+            restoreHealSlot(mc, state);
+            return;
         }
         if (!due(tick, 6)) return;
         boolean apple = flag("preferApple", true)
@@ -1162,6 +1284,8 @@ public final class ApexImpl {
         if (slot < 0) {
             // Fall back to the main inventory: the description promises the
             // hotbar is checked first and the inventory second.
+            if (state.healSourceSlot >= 0) return; // previous fallback swap is still echoing
+            if (mc.player.containerMenu != mc.player.inventoryMenu) return;
             int source = -1;
             for (int menuSlot = 9; menuSlot < 36; menuSlot++) {
                 ItemStack stack = mc.player.containerMenu.getSlot(menuSlot).getItem();
@@ -1174,8 +1298,19 @@ public final class ApexImpl {
                 if (match) { source = menuSlot; break; }
             }
             if (source < 0) { restoreHealSlot(mc, state); return; }
-            Stealth.swapSlot(mc, source, mc.player.getInventory().getSelectedSlot(),
-                    net.minecraft.world.inventory.ContainerInput.SWAP);
+            int hotbar = mc.player.getInventory().getSelectedSlot();
+            // Record both sides of the fallback SWAP so the displaced hotbar item
+            // and the potion can be put back where they came from.
+            ItemStack pulled = mc.player.containerMenu.getSlot(source).getItem().copy();
+            ItemStack displaced = mc.player.getInventory().getItem(hotbar).copy();
+            if (Stealth.swapSlot(mc, source, hotbar, net.minecraft.world.inventory.ContainerInput.SWAP)) {
+                state.healSourceSlot = source;
+                state.healHotbarSlot = hotbar;
+                state.healPulled = pulled;
+                state.healDisplaced = displaced;
+                state.healWaitTicks = 0;
+                state.healOwed = false;
+            }
             return;
         }
         if (mc.player.getInventory().getSelectedSlot() != slot) { selectSlot(mc, slot); return; }
@@ -1185,13 +1320,60 @@ public final class ApexImpl {
             var result = Stealth.useItemDirected(mc, InteractionHand.MAIN_HAND, mc.player.getYRot(), 90);
             consumed = result != null && result.consumesAction();
         } else consumed = use(mc);
-        if (consumed && !mc.player.isUsingItem()) restoreHealSlot(mc, state);
+        if (consumed && !mc.player.isUsingItem()) {
+            state.healOwed = state.healSourceSlot >= 0;
+            restoreHealSlot(mc, state);
+        }
     }
 
-    private static void restoreHealSlot(Minecraft mc, Owned state) {
+    private static boolean restoreHealSlot(Minecraft mc, Owned state) {
         if (state.originalSlot >= 0 && mc.player.getInventory().getSelectedSlot() == state.selectedSlot)
             Stealth.restoreSlot(mc, state.originalSlot);
         state.originalSlot = state.selectedSlot = -1;
+        return attemptHealRestore(mc, state);
+    }
+
+    /**
+     * Reverses a main-inventory fallback swap, provided the source slot still
+     * holds the displaced item and the hotbar still holds (what remains of) the
+     * healing stack we pulled. Refused swaps return false so the caller retries;
+     * slots the player rearranged are left alone.
+     */
+    private static boolean attemptHealRestore(Minecraft mc, Owned state) {
+        if (state.healSourceSlot < 0) { state.healOwed = false; return true; }
+        int source = state.healSourceSlot, hotbar = state.healHotbarSlot;
+        if (source < 9 || source > 35 || hotbar < 0 || hotbar > 8) {
+            clearHealSwap(state);
+            return true;
+        }
+        if (mc.player.containerMenu != mc.player.inventoryMenu) return false;
+        ItemStack sourceNow = mc.player.containerMenu.getSlot(source).getItem();
+        ItemStack hotbarNow = mc.player.getInventory().getItem(hotbar);
+        // Our swap left the displaced stack in the source slot and the healing
+        // stack (possibly consumed or partially used) in the hotbar.
+        if (ItemStack.matches(sourceNow, state.healDisplaced)
+                && (hotbarNow.isEmpty() || ItemStack.isSameItemSameComponents(hotbarNow, state.healPulled))) {
+            if (Stealth.swapSlot(mc, source, hotbar, net.minecraft.world.inventory.ContainerInput.SWAP)) {
+                clearHealSwap(state);
+                return true;
+            }
+            return false;
+        }
+        if (ItemStack.matches(sourceNow, state.healPulled) && ItemStack.matches(hotbarNow, state.healDisplaced)) {
+            // The fallback swap has not echoed yet; after the wait treat it as lost.
+            if (++state.healWaitTicks > RESTORE_WAIT_TICKS) { clearHealSwap(state); return true; }
+            return false;
+        }
+        // Someone rearranged those slots: never overwrite their inventory.
+        clearHealSwap(state);
+        return true;
+    }
+
+    private static void clearHealSwap(Owned state) {
+        state.healSourceSlot = state.healHotbarSlot = -1;
+        state.healPulled = state.healDisplaced = null;
+        state.healWaitTicks = 0;
+        state.healOwed = false;
     }
 
     private static void bowSpam(Minecraft mc, int tick) {
@@ -1327,8 +1509,10 @@ public final class ApexImpl {
         if (!due(tick, 4)) return;
         // Without a screen the current menu is the player's own inventory menu, and
         // "containerSlots" then counted the crafting/armour slots: shift-clicking
-        // them unequipped the player's gear. Only real containers are lootable.
-        if (mc.player.containerMenu == null || mc.player.containerMenu == mc.player.inventoryMenu) return;
+        // them unequipped the player's gear. Only storage-backed menus are lootable;
+        // a crafting grid or a horse's saddle/armour slots are not storage.
+        if (mc.player.containerMenu == null || mc.player.containerMenu == mc.player.inventoryMenu
+                || !storageMenu(mc.player.containerMenu)) return;
 
         int size = mc.player.containerMenu.slots.size();
         int containerSlots = Math.max(0, size - 36);
@@ -1341,6 +1525,15 @@ public final class ApexImpl {
             com.baggute.cheatclient.util.Stealth.swapSlot(mc, i, 0, net.minecraft.world.inventory.ContainerInput.QUICK_MOVE);
             return;
         }
+    }
+
+    /** Menus whose leading slots are real container storage, not the player's gear or a crafting grid. */
+    private static boolean storageMenu(net.minecraft.world.inventory.AbstractContainerMenu menu) {
+        return menu instanceof net.minecraft.world.inventory.ChestMenu
+                || menu instanceof net.minecraft.world.inventory.ShulkerBoxMenu
+                || menu instanceof net.minecraft.world.inventory.DispenserMenu
+                || menu instanceof net.minecraft.world.inventory.HopperMenu
+                || menu instanceof net.minecraft.world.inventory.CrafterMenu;
     }
 
     private static void invCleaner(Minecraft mc, int tick) {

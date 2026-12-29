@@ -73,7 +73,7 @@ public final class CaptureHider {
      * and stops the sweep. On marks immediately and restarts it. Safe to call with
      * the same value twice.
      */
-    public static void setEnabled(boolean on) {
+    public static synchronized void setEnabled(boolean on) {
         enabled = on;
         if (!isWindows()) return;
         if (on) {
@@ -121,13 +121,24 @@ public final class CaptureHider {
      *
      * @return true when Windows accepted the affinity for that handle
      */
-    public static boolean applyTo(Pointer hwnd) {
+    public static synchronized boolean applyTo(Pointer hwnd) {
         if (!isWindows() || hwnd == null || !enabled) return false;
         try {
             int[] live = new int[1];
             if (User32.INSTANCE.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
                     && User32.INSTANCE.GetWindowDisplayAffinity(hwnd, live)
                     && live[0] == WDA_EXCLUDEFROMCAPTURE) {
+                if (!enabled) {
+                    // Disabled while the native call was in flight: release before returning.
+                    if (User32.INSTANCE.SetWindowDisplayAffinity(hwnd, WDA_NONE)) {
+                        MARKED.remove(hwnd);
+                        lastError = "visible to capture";
+                    } else {
+                        lastError = "release refused for hwnd "
+                                + Long.toHexString(Pointer.nativeValue(hwnd));
+                    }
+                    return false;
+                }
                 MARKED.add(hwnd);
                 lastError = "excluded";
                 return true;
@@ -144,11 +155,12 @@ public final class CaptureHider {
     }
 
     /** Puts one window back into capture. */
-    public static boolean releaseFrom(Pointer hwnd) {
+    public static synchronized boolean releaseFrom(Pointer hwnd) {
         if (!isWindows() || hwnd == null) return false;
         try {
+            if (!User32.INSTANCE.SetWindowDisplayAffinity(hwnd, WDA_NONE)) return false;
             MARKED.remove(hwnd);
-            return User32.INSTANCE.SetWindowDisplayAffinity(hwnd, WDA_NONE);
+            return true;
         } catch (Throwable failure) {
             lastError = failure.getClass().getSimpleName();
             return false;
@@ -246,15 +258,31 @@ public final class CaptureHider {
     public static synchronized int revealNow() {
         int released = 0;
         for (Pointer hwnd : MARKED.toArray(new Pointer[0])) {
+            boolean restored;
             try {
-                if (User32.INSTANCE.SetWindowDisplayAffinity(hwnd, WDA_NONE)) released++;
+                restored = User32.INSTANCE.SetWindowDisplayAffinity(hwnd, WDA_NONE);
+                if (restored) released++;
             } catch (Throwable ignored) {
-                // A disposed window needs no restoring.
+                restored = false;
             }
-            MARKED.remove(hwnd);
+            if (restored) {
+                MARKED.remove(hwnd);
+                continue;
+            }
+            // Failed release stays tracked for a later retry; only a window Windows
+            // confirms is gone can be forgotten.
+            boolean destroyed;
+            try {
+                destroyed = !User32.INSTANCE.IsWindow(hwnd);
+            } catch (Throwable ignored) {
+                destroyed = false;
+            }
+            if (destroyed) MARKED.remove(hwnd);
         }
         excluded = 0;
-        lastError = isWindows() ? "visible to capture" : "not windows";
+        lastError = !isWindows() ? "not windows"
+                : MARKED.isEmpty() ? "visible to capture"
+                : "release refused for " + MARKED.size() + " window(s)";
         return released;
     }
 
@@ -274,6 +302,8 @@ public final class CaptureHider {
         int GetWindowThreadProcessId(Pointer hwnd, int[] processId);
 
         boolean IsWindowVisible(Pointer hwnd);
+
+        boolean IsWindow(Pointer hwnd);
 
         boolean SetWindowDisplayAffinity(Pointer hwnd, int affinity);
 

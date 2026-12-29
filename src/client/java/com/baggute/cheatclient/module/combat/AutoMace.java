@@ -80,7 +80,8 @@ public class AutoMace extends Module {
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
-            previousSlot = -1; swapBackTicks = 0; cycleTicks = 0; aimReady = false; return;
+            previousSlot = -1; ownedSlot = -1; swapBackTicks = 0; cycleTicks = 0; aimReady = false;
+            attackCooldownTicks = 0; rolledMiss = false; return;
         }
         if (mc.options == null) return;
         if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {

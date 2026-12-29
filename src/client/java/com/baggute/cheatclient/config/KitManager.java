@@ -186,9 +186,13 @@ public final class KitManager {
             for (JsonElement element : slots) {
                 if (!element.isJsonObject()) continue;
                 JsonObject entry = element.getAsJsonObject();
-                int slot = entry.has("slot") ? entry.get("slot").getAsInt() : -1;
-                if (slot < 0 || slot >= INVENTORY_SLOTS) continue;
-                out[slot] = decodeStack(mc, entry);
+                int slot = slotOf(entry);
+                if (slot < 0) continue;
+                try {
+                    out[slot] = decodeStack(mc, entry);
+                } catch (RuntimeException invalid) {
+                    UtilityClient.LOGGER.warn("[Kit] skipping undecodable row in {}", source, invalid);
+                }
             }
         } catch (Exception exception) {
             UtilityClient.LOGGER.error("[Kit] failed to read {} for preview", source, exception);
@@ -218,8 +222,13 @@ public final class KitManager {
         for (JsonElement element : slots) {
             if (!element.isJsonObject()) continue;
             JsonObject entry = element.getAsJsonObject();
-            int slot = entry.has("slot") ? entry.get("slot").getAsInt() : -1;
-            if (slot >= 0 && slot < INVENTORY_SLOTS) job.wanted[slot] = decodeStack(mc, entry);
+            int slot = slotOf(entry);
+            if (slot < 0) continue;
+            try {
+                job.wanted[slot] = decodeStack(mc, entry);
+            } catch (RuntimeException invalid) {
+                UtilityClient.LOGGER.warn("[Kit] skipping undecodable kit row", invalid);
+            }
         }
         if (mc.getSingleplayerServer() != null) {
             var server = mc.getSingleplayerServer();
@@ -509,8 +518,21 @@ public final class KitManager {
                 UtilityClient.LOGGER.warn("[Kit] component decode failed, falling back to item id", exception);
             }
         }
-        String id = entry.has("itemId") ? entry.get("itemId").getAsString() : "minecraft:air";
-        int count = entry.has("count") ? Math.max(1, entry.get("count").getAsInt()) : 1;
+        JsonElement rawId = entry.get("itemId");
+        if (rawId != null && (!rawId.isJsonPrimitive() || !rawId.getAsJsonPrimitive().isString()))
+            return ItemStack.EMPTY;
+        String id = rawId == null ? "minecraft:air" : rawId.getAsString();
+        int count = 1;
+        JsonElement rawCount = entry.get("count");
+        if (rawCount != null) {
+            if (!rawCount.isJsonPrimitive() || !rawCount.getAsJsonPrimitive().isNumber())
+                return ItemStack.EMPTY;
+            try {
+                count = Math.max(1, rawCount.getAsBigDecimal().intValueExact());
+            } catch (ArithmeticException | NumberFormatException invalid) {
+                return ItemStack.EMPTY;
+            }
+        }
         Identifier identifier = Identifier.tryParse(id);
         if (identifier == null) return ItemStack.EMPTY;
         Item item = BuiltInRegistries.ITEM.getValue(identifier);
@@ -524,8 +546,29 @@ public final class KitManager {
         return -1;
     }
 
+    /** Slot index from a kit row, or -1 when absent, non-numeric, fractional or out of range. */
+    private static int slotOf(JsonObject entry) {
+        JsonElement raw = entry.get("slot");
+        if (raw == null || !raw.isJsonPrimitive() || !raw.getAsJsonPrimitive().isNumber()) return -1;
+        try {
+            int slot = raw.getAsBigDecimal().intValueExact();
+            return slot >= 0 && slot < INVENTORY_SLOTS ? slot : -1;
+        } catch (ArithmeticException | NumberFormatException invalid) {
+            return -1;
+        }
+    }
+
     private static String sanitize(String name) {
         if (name == null) return "";
-        return name.trim().replaceAll("[^a-zA-Z0-9 _-]", "").replace(' ', '_');
+        String safe = name.replace(' ', '_');
+        // Reject rather than rewrite: two different names collapsing onto one file
+        // lets saveCurrent silently overwrite another kit.
+        if (safe.isEmpty() || !safe.equals(name) || !safe.matches("[a-zA-Z0-9_-]+")) return "";
+        // Windows treats these device names as reserved even with a ".json" suffix.
+        String upper = safe.toUpperCase(java.util.Locale.ROOT);
+        if (upper.equals("CON") || upper.equals("PRN") || upper.equals("AUX") || upper.equals("NUL")) return "";
+        if (upper.length() == 4 && (upper.startsWith("COM") || upper.startsWith("LPT"))
+                && upper.charAt(3) >= '1' && upper.charAt(3) <= '9') return "";
+        return safe;
     }
 }

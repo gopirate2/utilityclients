@@ -7,6 +7,8 @@ import com.baggute.cheatclient.module.Module;
 import com.baggute.cheatclient.settings.BoolSetting;
 import com.baggute.cheatclient.util.ModuleUtils;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -35,6 +37,8 @@ public final class AutoBreachSwap extends Module {
     private int restoreTicks;
     private int pendingTicks;
     private boolean pendingSwing;
+    private LocalPlayer owner;
+    private ClientLevel world;
 
     public AutoBreachSwap() {
         super("AutoBreachSwap", "Attacks once with a BREACH mace, then returns.", Category.COMBAT);
@@ -44,17 +48,21 @@ public final class AutoBreachSwap extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.gameMode == null || mc.level == null || mc.options == null) return;
-        if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
-            oldSlot = ownedSlot = -1; pendingSwing = false; restoreTicks = pendingTicks = 0;
+        if (mc.player == null || mc.gameMode == null || mc.level == null || mc.options == null) {
+            resetState();
+            return;
         }
+        if (owner != null && (owner != mc.player || world != mc.level)) {
+            resetState();
+            return;
+        }
+        if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) resetState();
 
         if (restoreTicks > 0) {
             restoreTicks--;
-            if (restoreTicks == 0 && oldSlot >= 0) {
-                Stealth.restoreSlot(mc, oldSlot);
-                oldSlot = -1;
-                ownedSlot = -1;
+            if (restoreTicks == 0) {
+                if (oldSlot >= 0) Stealth.restoreSlot(mc, oldSlot);
+                resetState();
             }
             return;
         }
@@ -62,7 +70,9 @@ public final class AutoBreachSwap extends Module {
         if (pendingSwing) {
             if (mc.gui.screen() != null || mc.isPaused()
                     || (onlyWhileClicking.get() && !mc.options.keyAttack.isDown()) || ++pendingTicks > 60) {
-                pendingSwing = false; restoreTicks = oldSlot >= 0 ? 1 : 0; return;
+                pendingSwing = false;
+                if (oldSlot >= 0) restoreTicks = 1; else resetState();
+                return;
             }
             LivingEntity target = resolveTarget(mc);
             if (target != null) {
@@ -72,7 +82,7 @@ public final class AutoBreachSwap extends Module {
             }
             // Armed even on a whiff so the hotbar always comes back.
             pendingSwing = false;
-            if (oldSlot >= 0) restoreTicks = 2;
+            if (oldSlot >= 0) restoreTicks = 2; else resetState();
             return;
         }
 
@@ -89,6 +99,7 @@ public final class AutoBreachSwap extends Module {
             int original = mc.player.getInventory().getSelectedSlot();
             if (!Stealth.swapSlot(mc, slot)) return;
             oldSlot = original; ownedSlot = slot; pendingTicks = 0;
+            owner = mc.player; world = mc.level;
             pendingSwing = true;
             return;
         }
@@ -127,6 +138,7 @@ public final class AutoBreachSwap extends Module {
     public boolean ownsClick(Minecraft mc) {
         return isEnabled() && mc != null && mc.player != null && mc.level != null && mc.options != null
                 && mc.gui.screen() == null && !mc.isPaused()
+                && (owner == null || (owner == mc.player && world == mc.level))
                 && (!onlyWhileClicking.get() || mc.options.keyAttack.isDown())
                 && Stealth.strengthReady(mc.player)
                 && (pendingSwing || (restoreTicks == 0 && findBreachMaceSlot(mc) >= 0 && resolveTarget(mc) != null));
@@ -153,10 +165,7 @@ public final class AutoBreachSwap extends Module {
 
     @Override
     protected void onEnable() {
-        oldSlot = -1;
-        ownedSlot = -1; pendingTicks = 0;
-        restoreTicks = 0;
-        pendingSwing = false;
+        resetState();
     }
 
     @Override
@@ -165,10 +174,18 @@ public final class AutoBreachSwap extends Module {
         Stealth.cancelDirected(mc, this);
         if (oldSlot >= 0) {
             if (mc.player != null && mc.player.getInventory().getSelectedSlot() == ownedSlot) Stealth.restoreSlot(mc, oldSlot);
-            oldSlot = -1;
         }
-        restoreTicks = 0;
+        resetState();
+    }
+
+    /** Drops pending attack/restore ownership so a new player or world cannot inherit it. */
+    private void resetState() {
+        oldSlot = -1;
+        ownedSlot = -1;
         pendingSwing = false;
-        ownedSlot = -1; pendingTicks = 0;
+        restoreTicks = 0;
+        pendingTicks = 0;
+        owner = null;
+        world = null;
     }
 }

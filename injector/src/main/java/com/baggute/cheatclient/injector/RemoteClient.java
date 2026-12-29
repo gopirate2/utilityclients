@@ -451,7 +451,13 @@ public final class RemoteClient {
                     + " KiB" + (how.isEmpty() ? "" : ", " + how) + ") — published SHA-256 and client structure verified", true);
         } finally {
             watchdog.shutdownNow();
-            if (temp != null) Files.deleteIfExists(temp);
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup must not mask the install or primary failure.
+                }
+            }
         }
     }
 
@@ -494,7 +500,11 @@ public final class RemoteClient {
             AtomicFiles.commit(pending, absolute);
             return innerName == null ? "" : "unpacked " + innerName;
         } finally {
-            Files.deleteIfExists(pending);
+            try {
+                Files.deleteIfExists(pending);
+            } catch (IOException ignored) {
+                // A committed install stays a success even if temp cleanup fails.
+            }
         }
     }
 
@@ -520,7 +530,9 @@ public final class RemoteClient {
             ZipEntry metadata = file.getEntry("fabric.mod.json");
             if (metadata == null) throw new IOException("Selected artifact is not a Fabric client mod");
             try (InputStream in = file.getInputStream(metadata)) {
-                JsonObject mod = JsonParser.parseString(new String(in.readNBytes(1024 * 1024), StandardCharsets.UTF_8)).getAsJsonObject();
+                byte[] raw = in.readNBytes(1024 * 1024 + 1);
+                if (raw.length > 1024 * 1024) throw new IOException("Client metadata exceeds 1048576 bytes");
+                JsonObject mod = JsonParser.parseString(new String(raw, StandardCharsets.UTF_8)).getAsJsonObject();
                 String id = mod.has("id") ? mod.get("id").getAsString() : "";
                 if (!id.equals("utilityclient") && !id.equals("cheatclient"))
                     throw new IOException("Wrong client mod identity: " + id);
@@ -530,7 +542,9 @@ public final class RemoteClient {
     private static String extractUpdateClient(ZipFile update, Path pending) throws IOException {
         JsonObject metadata;
         try(var input=update.getInputStream(update.getEntry("update.json"))) {
-            metadata=JsonParser.parseString(new String(input.readNBytes(65537),StandardCharsets.UTF_8)).getAsJsonObject();
+            byte[] raw=input.readNBytes(65537);
+            if(raw.length>65536) throw new IOException("Update manifest exceeds 65536 bytes");
+            metadata=JsonParser.parseString(new String(raw,StandardCharsets.UTF_8)).getAsJsonObject();
         } catch(RuntimeException malformed) { throw new IOException("Invalid update manifest",malformed); }
         if(!textFieldEquals(metadata,"schema","1") || !textFieldEquals(metadata,"repository",defaultRepo()))
             throw new IOException("Wrong update package format or repository");

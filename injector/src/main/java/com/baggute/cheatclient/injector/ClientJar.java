@@ -25,6 +25,9 @@ public record ClientJar(Path path, long bytes, String version, String digest) {
     private static final int METADATA_CAP = 1024 * 1024;
 
     public static ClientJar describe(Path path) {
+        if (path == null) {
+            return new ClientJar(null, 0L, "not set", "unavailable");
+        }
         long size = 0;
         String version = "version unknown";
         String digest = "digest unavailable";
@@ -49,6 +52,7 @@ public record ClientJar(Path path, long bytes, String version, String digest) {
 
     /** One log line: name, bytes, declared version, digest prefix. */
     public String line() {
+        if (path == null) return "no jar | " + bytes + " B | " + version + " | sha256:" + digest;
         return path.getFileName() + " | " + bytes + " B | " + version + " | sha256:" + digest;
     }
 
@@ -72,7 +76,13 @@ public record ClientJar(Path path, long bytes, String version, String digest) {
 
     private static String readVersion(Path path) throws IOException {
         try (ZipFile zip = new ZipFile(path.toFile())) {
-            String manifest = manifestVersion(zip);
+            String manifest;
+            try {
+                manifest = manifestVersion(zip);
+            } catch (IOException unreadableManifest) {
+                // A missing, oversized, or corrupt manifest falls through to fabric metadata.
+                manifest = "";
+            }
             if (!manifest.isEmpty()) return manifest;
 
             ZipEntry entry = zip.getEntry("fabric.mod.json");

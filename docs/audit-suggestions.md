@@ -171,6 +171,11 @@ follow-up work remains.
 | 161 | BlockEspExtractor radius clamp 0..256 + capped chunk list; VersionCommand idempotent init; LookupCommand list cap + RuntimeException catch | Render/Util | Fixed |
 | 162 | ClickGuiScreen: numeric commit falls through, wheel blocked under color picker, shared done rect, wheel outside body false, horizontal wheel mapped | GUI | Fixed |
 | 163 | BacktrackBuffer null moduleManager guard; AutoAnchor interaction-range node check; AutoWeb unbound key guard | Combat | Fixed |
+| 164 | ApexImpl: SafeAnchor via RESPAWN_ANCHOR_WORKS env attribute; releaseUsingItemOrQueue; AutoElytra/AutoHeal slot restore; InstaCatch/PearlCatch item checks; ChestSteal menu whitelist; bounded answeredPearls | Apex | Fixed |
+| 165 | ShareCode rollback + bounded file load + strict Base64; KitManager row type checks + sanitize reserved names | Config | Fixed |
+| 166 | ComboRegressionChecks stage-0 wait + finally restore; TestBridge port/cleanup + Origin/Host checks; ModuleStats immutable error snapshot | Testing | Fixed |
+| 167 | CaptureHider confirmed-release tracking + synchronization; RemoteClient cap errors + cleanup masking; ClientJar manifest fallback + null describe | Injector | Fixed |
+| 168 | AutoBreachSwap/AutoStunSlam/AutoMace player-world ownership reset; AutoPearlCatch prediction matching | Combat | Fixed |
 
 ## Verification
 

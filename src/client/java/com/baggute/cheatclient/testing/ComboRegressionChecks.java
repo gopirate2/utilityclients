@@ -35,10 +35,11 @@ public final class ComboRegressionChecks {
             throw new IllegalStateException("Isolated creative development world required");
         if (!registered) { ClientTickEvents.END_CLIENT_TICK.register(ComboRegressionChecks::tick); registered = true; }
         result = new JsonObject(); result.addProperty("running", true);
-        Run run = new Run(mc, xbowOnly);
-        active = run;
-        try { run.setup(); }
-        catch (RuntimeException | Error failure) {
+        try {
+            Run run = new Run(mc, xbowOnly);
+            active = run;
+            run.setup();
+        } catch (RuntimeException | Error failure) {
             result.addProperty("ok", false); result.addProperty("error", failure.toString());
             finish();
             throw failure;
@@ -107,7 +108,7 @@ public final class ComboRegressionChecks {
             if (++ticks > 360) throw new AssertionError("combo timeout in stage " + stage);
             stageTicks++;
             if (stage == 0) {
-                if (mc.player.getY() < 300.9 || !mc.level.getBlockState(new BlockPos(0, 300, 3)).is(Blocks.STONE)) return;
+                if (Math.abs(mc.player.getY() - 301.0) > 0.1 || !mc.level.getBlockState(new BlockPos(0, 300, 3)).is(Blocks.STONE)) return;
                 for (int i = 0; i < 9; i++) item(i, ItemStack.EMPTY);
                 if (xbowOnly) { stage = 4; stageTicks = 0; return; }
                 ItemStack spear = new ItemStack(Items.DIAMOND_SPEAR);
@@ -185,20 +186,24 @@ public final class ComboRegressionChecks {
         }
         void restore() {
             Minecraft current = Minecraft.getInstance();
-            if (current.player == null || current.gameMode == null) return;
-            try { lunge.setEnabled(false); xbow.setEnabled(false); } catch (Throwable ignored) { }
-            for (int i = 0; i < 9; i++) {
-                final int index = i;
-                try { item(index, hotbar[index]); } catch (Throwable ignored) { }
-            }
-            try { Stealth.restoreSlot(mc, slot); } catch (Throwable ignored) { }
             try {
-                if (current.getSingleplayerServer() != null) {
-                    command(String.format(java.util.Locale.ROOT, "tp @a %.3f %.3f %.3f %.3f %.3f", position.x, position.y, position.z, yaw, pitch));
+                if (current.player != null && current.gameMode != null) {
+                    try { lunge.setEnabled(false); xbow.setEnabled(false); } catch (Throwable ignored) { }
+                    for (int i = 0; i < 9; i++) {
+                        final int index = i;
+                        try { item(index, hotbar[index]); } catch (Throwable ignored) { }
+                    }
+                    try { Stealth.restoreSlot(mc, slot); } catch (Throwable ignored) { }
+                    try {
+                        if (current.getSingleplayerServer() != null) {
+                            command(String.format(java.util.Locale.ROOT, "tp @a %.3f %.3f %.3f %.3f %.3f", position.x, position.y, position.z, yaw, pitch));
+                        }
+                    } catch (Throwable ignored) { }
                 }
-            } catch (Throwable ignored) { }
-            for (var entry : enabled.entrySet()) { try { entry.getKey().setEnabled(entry.getValue()); } catch (Throwable ignored) { } }
-            for (var entry : settings.entrySet()) { try { entry.getKey().setValue(entry.getValue()); } catch (Throwable ignored) { } }
+            } finally {
+                for (var entry : enabled.entrySet()) { try { entry.getKey().setEnabled(entry.getValue()); } catch (Throwable ignored) { } }
+                for (var entry : settings.entrySet()) { try { entry.getKey().setValue(entry.getValue()); } catch (Throwable ignored) { } }
+            }
         }
         void require(boolean passed, String message) { if (!passed) throw new AssertionError(message); }
     }

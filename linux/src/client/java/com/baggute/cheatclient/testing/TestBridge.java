@@ -54,8 +54,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * stuck in a world load answers {@code ok:false} instead of leaving the audit waiting
  * forever, which is the difference between a report and a wedged run.
  *
- * <p>Bound to loopback only. There is no auth because there is nothing to
- * authenticate to: the socket is not reachable off the machine.
+ * <p>Bound to loopback only. Every request must come from a loopback peer, carry a
+ * loopback Host header and no Origin header; browsers always attach Origin to
+ * cross-origin POSTs and a DNS-rebinding page sends its own hostname in Host, so
+ * this blocks drive-by pages without requiring the existing audit tool to send a
+ * token it does not know. All state-changing endpoints, including {@code /shutdown},
+ * require POST so a plain image or navigation GET cannot mutate anything.
  */
 public final class TestBridge {
 
@@ -104,28 +108,44 @@ public final class TestBridge {
                     "[TestBridge] {} is not a port: {}", PORT_PROPERTY, raw);
             return;
         }
+        if (requested < 1 || requested > 65535) {
+            STARTED.set(false);
+            com.baggute.cheatclient.UtilityClient.LOGGER.warn(
+                    "[TestBridge] {} is not a valid port (1-65535): {}", PORT_PROPERTY, raw);
+            return;
+        }
 
+        HttpServer created = null;
+        java.util.concurrent.ExecutorService pool = null;
         try {
-            HttpServer created = HttpServer.create(
+            created = HttpServer.create(
                     new InetSocketAddress(InetAddress.getLoopbackAddress(), requested), 0);
             created.createContext("/", TestBridge::handle);
             // A small pool: the audit is sequential and never issues two calls at
             // once, so more threads only add contention on the client thread. Four
             // rather than two so a single stalled handler cannot occupy the whole
             // server while a health check is in flight.
-            executor = java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
+            pool = java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
                 Thread thread = new Thread(runnable, "uc-test-bridge");
                 thread.setDaemon(true);
                 return thread;
             });
-            created.setExecutor(executor);
+            created.setExecutor(pool);
+            port = created.getAddress().getPort();
             created.start();
 
             server = created;
-            port = created.getAddress().getPort();
+            executor = pool;
             com.baggute.cheatclient.UtilityClient.LOGGER.info(
                     "[TestBridge] listening on 127.0.0.1:{}", port);
-        } catch (IOException failed) {
+        } catch (IOException | RuntimeException failed) {
+            if (created != null) {
+                try { created.stop(0); } catch (RuntimeException ignored) { }
+            }
+            if (pool != null) pool.shutdownNow();
+            server = null;
+            executor = null;
+            port = -1;
             STARTED.set(false);
             com.baggute.cheatclient.UtilityClient.LOGGER.error(
                     "[TestBridge] could not bind port {}", requested, failed);
@@ -153,6 +173,10 @@ public final class TestBridge {
 
     private static void handle(HttpExchange exchange) {
         try {
+            if (!isTrustedRequest(exchange)) {
+                write(exchange, failure("forbidden: loopback Host only, no Origin header"), 403);
+                return;
+            }
             String path = exchange.getRequestURI().getPath();
             String method = exchange.getRequestMethod().toUpperCase(Locale.ROOT);
             Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
@@ -187,6 +211,7 @@ public final class TestBridge {
                 case "/log" -> write(exchange, log(query));
                 case "/shutdown" -> {
                     // Deliberately not a client-thread call: this only stops the listener.
+                    if (!method.equals("POST")) { write(exchange, failure("POST required")); break; }
                     write(exchange, ok(new JsonObject()));
                     stop();
                 }
@@ -506,9 +531,10 @@ public final class TestBridge {
         ModuleStats.Counters counters = ModuleStats.of(name);
         entry.addProperty("ticks", counters.ticks());
         entry.addProperty("renders", counters.renders());
-        entry.addProperty("errors", counters.errors());
-        entry.addProperty("lastError", counters.lastError());
-        entry.addProperty("lastErrorAt", counters.lastErrorAt());
+        ModuleStats.Counters.ErrorSnapshot error = counters.errorSnapshot();
+        entry.addProperty("errors", error.count());
+        entry.addProperty("lastError", error.message());
+        entry.addProperty("lastErrorAt", error.at());
 
         entry.addProperty("stage", Debug.currentStage(name));
         entry.addProperty("transitions", Debug.transitions(name));
@@ -743,6 +769,27 @@ public final class TestBridge {
 
     // ---- helpers ----
 
+    /**
+     * Rejects drive-by browser requests and DNS-rebinding relays without requiring
+     * the existing audit tool to send a token. The peer must be loopback, Host must
+     * name loopback (and our port when present), and Origin must be absent.
+     */
+    private static boolean isTrustedRequest(HttpExchange exchange) {
+        InetSocketAddress peer = exchange.getRemoteAddress();
+        if (peer == null || peer.getAddress() == null || !peer.getAddress().isLoopbackAddress()) return false;
+        if (exchange.getRequestHeaders().getFirst("Origin") != null) return false;
+        String host = exchange.getRequestHeaders().getFirst("Host");
+        if (host == null) return false;
+        host = host.trim().toLowerCase(Locale.ROOT);
+        int colon = host.lastIndexOf(':');
+        if (colon >= 0) {
+            String requestedPort = host.substring(colon + 1);
+            host = host.substring(0, colon);
+            if (!requestedPort.equals(Integer.toString(port))) return false;
+        }
+        return host.equals("127.0.0.1") || host.equals("localhost") || host.equals("[::1]");
+    }
+
     private static String itemPath(net.minecraft.world.item.ItemStack stack) {
         if (stack == null || stack.isEmpty()) return "";
         try {
@@ -775,11 +822,15 @@ public final class TestBridge {
     }
 
     private static void write(HttpExchange exchange, JsonObject body) throws IOException {
+        write(exchange, body, 200);
+    }
+
+    private static void write(HttpExchange exchange, JsonObject body, int status) throws IOException {
         if (body == null) body = failure("Client task failed or timed out; inspect the development log");
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
-        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);
         }

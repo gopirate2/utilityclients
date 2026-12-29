@@ -121,8 +121,9 @@ public final class ShareCode {
             // restore the configuration that was active before this import.
             JsonObject previousModules = manager.snapshot();
             JsonObject previousFriends = FriendsManager.toJson();
-            if (!manager.applySnapshot(modules)) return false;
             try {
+                if (!manager.applySnapshot(modules))
+                    throw new IllegalStateException("modules could not be applied");
                 if (friends != null) {
                     FriendsManager.fromJson(friends);
                     if (!FriendsManager.save())
@@ -196,7 +197,7 @@ public final class ShareCode {
         Path source = file();
         if (!Files.exists(source)) return false;
         try {
-            return applyCode(Files.readString(source, StandardCharsets.UTF_8));
+            return applyPrepared(prepareFile());
         } catch (IOException exception) {
             UtilityClient.LOGGER.error("[Share] failed to read {}", source, exception);
             return false;
@@ -215,7 +216,7 @@ public final class ShareCode {
 
     private static String decode(String code) throws IOException {
         if (code == null || code.length() > 4 * 1024 * 1024) throw new IOException("share code too large");
-        byte[] raw = Base64.getMimeDecoder().decode(code.replaceAll("\\s", ""));
+        byte[] raw = Base64.getDecoder().decode(code.replaceAll("\\s", ""));
         if (raw.length > MAX_PAYLOAD_BYTES) throw new IOException("share payload too large");
         // 0x1F 0x8B is the gzip magic; anything else is a plain JSON body.
         if (raw.length > 2 && (raw[0] & 0xFF) == 0x1F && (raw[1] & 0xFF) == 0x8B) {

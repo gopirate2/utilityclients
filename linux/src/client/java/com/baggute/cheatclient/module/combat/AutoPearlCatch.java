@@ -242,9 +242,21 @@ public final class AutoPearlCatch extends Module {
             if (!(entity instanceof ThrownEnderpearl candidate) || candidate.isRemoved() || candidate.getOwner() != mc.player) continue;
             live.add(candidate.getUUID());
             if (seenPearls.contains(candidate.getUUID())) continue;
+            // Bind the server entity to the active throw by owner/level and tick;
+            // stale heads left by an earlier sequence must not consume it.
+            Prediction active = activePrediction;
+            if (active != null && active.shot().player() == mc.player && active.shot().level() == mc.level
+                    && active.tick() <= clock && clock - active.tick() <= 60) {
+                while (!predictions.isEmpty() && predictions.peekFirst() != active) predictions.removeFirst();
+                if (!predictions.isEmpty()) predictions.removeFirst();
+                activePrediction = null;
+                if (phase == Phase.CHARGE) pearl = candidate;
+                continue;
+            }
             if (!predictions.isEmpty()) {
-                Prediction confirmed = predictions.removeFirst();
-                if (confirmed == activePrediction && phase == Phase.CHARGE) pearl = candidate;
+                // Delayed server pearl for an earlier local throw: absorb it as
+                // already answered instead of starting a second charge.
+                predictions.removeFirst();
                 continue;
             }
             if (fresh == null || candidate.tickCount < fresh.tickCount) fresh = candidate;

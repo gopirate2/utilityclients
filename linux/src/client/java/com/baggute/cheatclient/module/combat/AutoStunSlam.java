@@ -11,6 +11,8 @@ import com.baggute.cheatclient.settings.DoubleSetting;
 import com.baggute.cheatclient.settings.IntSetting;
 import com.baggute.cheatclient.util.ModuleUtils;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
@@ -39,7 +41,7 @@ public class AutoStunSlam extends Module {
 
     /** Per-tick rotation ceiling. */
     private static final float MAX_DEGREES_PER_TICK = 20.0f;
-    /** Ticks between breaking the shield and the mace hit. */
+    /** Ticks the mace must be held before the slam. */
     private static final int MACE_SWAP_TICKS = 2;
     /** Ticks to hold the mace in hand after the hit before returning. */
     private static final int RESTORE_TICKS = 2;
@@ -52,6 +54,8 @@ public class AutoStunSlam extends Module {
     private int cooldownTicks = 0;
     private int targetId = -1;
     private int comboTicks;
+    private LocalPlayer owner;
+    private ClientLevel world;
 
     public AutoStunSlam() {
         super("AutoStunSlam", "Breaks a raised shield with an axe, then slams with a mace.", Category.COMBAT);
@@ -69,10 +73,23 @@ public class AutoStunSlam extends Module {
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
-            previousSlot = -1;
+            previousSlot = ownedSlot = -1;
             axeTicks = maceTicks = restoreTicks = -1;
             targetId = -1;
+            cooldownTicks = 0;
             comboTicks = 0;
+            owner = null;
+            world = null;
+            return;
+        }
+        if (owner != null && (owner != mc.player || world != mc.level)) {
+            previousSlot = ownedSlot = -1;
+            axeTicks = maceTicks = restoreTicks = -1;
+            targetId = -1;
+            cooldownTicks = 0;
+            comboTicks = 0;
+            owner = null;
+            world = null;
             return;
         }
         if (ownedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != ownedSlot) {
@@ -96,10 +113,27 @@ public class AutoStunSlam extends Module {
         }
 
         if (maceTicks > 0) {
-            if (--maceTicks == 0) {
+            int wanted = findSlot(mc, false);
+            if (wanted < 0) {
+                restoreSlot(mc);
                 maceTicks = -1;
-                swingAt(mc, false);
+                targetId = -1;
+                cooldownTicks = 10;
+                return;
             }
+            if (mc.player.getInventory().getSelectedSlot() != wanted) {
+                // Equip on the earliest tick the arbiter allows instead of waiting
+                // out the whole window before the swap is even attempted.
+                if (Stealth.swapSlot(mc, wanted)) ownedSlot = wanted;
+                return;
+            }
+            if (--maceTicks > 0) {
+                Entity target = mc.level == null ? null : mc.level.getEntity(targetId);
+                if (target != null && target.isAlive() && inRange(mc, target)) stageMaceAim(mc, target);
+                return;
+            }
+            maceTicks = -1;
+            swingAt(mc, false);
             return;
         }
 
@@ -141,6 +175,8 @@ public class AutoStunSlam extends Module {
         if (!Stealth.swapSlot(mc, axeSlot)) return;
         previousSlot = original;
         ownedSlot = axeSlot;
+        owner = mc.player;
+        world = mc.level;
         comboTicks = 0;
         targetId = target.getId();
         axeTicks = AXE_SWAP_TICKS;
@@ -173,7 +209,7 @@ public class AutoStunSlam extends Module {
             if (Stealth.swapSlot(mc, wanted)) ownedSlot = wanted;
             // Switching now would mean swinging the old item: wait a tick for the
             // server to resolve the swap, then come back here.
-            if (withAxe) axeTicks = 1; else maceTicks = 1;
+            if (withAxe) axeTicks = AXE_SWAP_TICKS; else maceTicks = MACE_SWAP_TICKS;
             return;
         }
 
@@ -187,7 +223,8 @@ public class AutoStunSlam extends Module {
         }
 
         if (withAxe) {
-            // Mace comes out now so the server has it two ticks before the slam.
+            // The mace stage equips as soon as arbitration allows and holds it for
+            // the full MACE_SWAP_TICKS window before the slam.
             maceTicks = MACE_SWAP_TICKS;
         } else {
             restoreTicks = RESTORE_TICKS;
@@ -220,6 +257,21 @@ public class AutoStunSlam extends Module {
         }
 
         return Stealth.attack(mc, target, true);
+    }
+
+    /** Stages the aim during the mace hold so the equip window is not spent idle. */
+    private void stageMaceAim(Minecraft mc, Entity target) {
+        Vec3 point = AimPipeline.closestPoint(target, mc.player.getEyePosition(1.0f), 0);
+        if (aimedAt(mc, point)) return;
+        if (silentAim.get()) {
+            Vec3 delta = point.subtract(mc.player.getEyePosition(1.0f));
+            float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90);
+            float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
+            Stealth.attackDirected(this, mc, target, yaw, pitch, true, Stealth.MIN_ATTACK_STRENGTH);
+        } else {
+            AimPipeline.tickRotate(mc, point, MAX_DEGREES_PER_TICK, true,
+                    AIM_TOLERANCE, AimPipeline.DEFAULT_DRIFT_PIXELS);
+        }
     }
 
     /** True when the view is already within {@link #AIM_TOLERANCE} of the point. */
@@ -291,6 +343,7 @@ public class AutoStunSlam extends Module {
     }
     public boolean ownsClick(Minecraft mc) {
         if (!isEnabled() || mc == null || mc.player == null || mc.level == null || mc.gameMode == null) return false;
+        if (owner != null && (owner != mc.player || world != mc.level)) return false;
         if (cooldownTicks > 0 || restoreTicks >= 0) return false;
         if (mc.gui.screen() != null || mc.isPaused()) return false;
         // A running combo suppresses vanilla clicks through the charge wait and the
@@ -310,6 +363,9 @@ public class AutoStunSlam extends Module {
         restoreTicks = -1;
         cooldownTicks = 0;
         targetId = -1;
+        comboTicks = 0;
+        owner = null;
+        world = null;
         UtilityClient.LOGGER.info("[AutoStunSlam] enabled");
     }
 
@@ -323,5 +379,7 @@ public class AutoStunSlam extends Module {
         restoreTicks = -1;
         cooldownTicks = 0;
         targetId = -1;
+        owner = null;
+        world = null;
     }
 }
