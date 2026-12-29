@@ -151,6 +151,7 @@ follow-up work remains.
 | 141 | Automation: AutoEat useItem result check; AutoPot cooldown/pitch restore; Baritone filter restore + guarded cancel; AutoMine next-tick start; Hud bounds clear; StreamProof moduleEnabled reset | Automation | Fixed |
 | 142 | GUI: ClickGui Locale.ROOT doubles, string commit on focus loss, numeric cap; Themes popup clamp + empty preset guard; PotionRecipe hit test; ProfileReview safe refresh; CustomModules fallback + paste cap | GUI | Fixed |
 | 143 | Flight: creative steady-state blocks/second corrected to 11.111 so 1.05 ceiling lever is accurate | Movement | Fixed |
+| 144 | Speed: subtract vanilla moveRelative input acceleration from written velocity so next-tick displacement equals target (ground/flying/air formulas) | Movement | Fixed |
 
 ## Verification
 

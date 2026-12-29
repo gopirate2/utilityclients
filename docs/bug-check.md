@@ -826,3 +826,34 @@ gradlew -p injector regressionCheck                             -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r17b.log)
 ```
+
+## 18. Speed input-acceleration correction (deep tick-order analysis)
+
+`fix-speed-flight-order` re-checked the tick ordering against the mapped 26.2 bytecode:
+modules tick at `Minecraft.tick` TAIL, the written delta is consumed next tick by
+`LocalPlayer.aiStep -> travel -> moveRelative`, where vanilla **adds** the input
+acceleration before `move()` and applies friction afterwards. A raw write therefore lands
+`v + A` blocks in the next tick (sprinting on stone: `A = getSpeed() * 0.216 / f^3`,
+about 0.13 b/t on top of the 0.294 target, i.e. ~8.5 b/s against a 5.89 b/s ceiling).
+
+`Speed.onTick` now subtracts that vanilla acceleration from the configured per-tick speed
+before writing (`onGround`: attribute speed scaled by the block friction at `getOnPos()`;
+`abilities.flying`: `getFlyingSpeed()`; airborne: 0.02), clamped at zero, so the reported
+displacement matches the slider target instead of stacking on top of vanilla input.
+No regression test asserts Speed velocities; the direct-write contract of `Flight`
+(tested in `ActivationChecks`) is left unchanged, and the conservative 11.111 creative
+constant already discussed stays.
+
+Note: this correction is compile/regression-verified only; movement arithmetic was validated
+against the 26.2 bytecode rather than a live server, so it should be confirmed in a real
+session before being considered final.
+
+Verification after round 18:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r17f.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector regressionCheck                             -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r17c.log)
+```

@@ -105,8 +105,24 @@ public class Speed extends Module {
             lastDirZ = forward * cos + strafe * sin;
         }
 
+        // Vanilla travel() adds moveRelative's input acceleration to the delta
+        // BEFORE moving the player, so a raw write lands v + A this tick (sprinting
+        // on stone: A ~= 0.13 b/t on top of the 0.294 target). Subtract that
+        // acceleration so the reported displacement stays on the configured target.
+        double vanillaAccel = 0.0;
+        if (inputMag > 0.001) {
+            if (mc.player.onGround()) {
+                float friction = mc.level.getBlockState(mc.player.getOnPos()).getBlock().getFriction();
+                vanillaAccel = mc.player.getSpeed() * (0.21600002F / (friction * friction * friction));
+            } else if (mc.player.getAbilities().flying) {
+                vanillaAccel = mc.player.getAbilities().getFlyingSpeed();
+            } else {
+                vanillaAccel = 0.02;
+            }
+        }
+        double writeSpeed = Math.max(0.0, currentSpeed - vanillaAccel);
         Vec3 vel = mc.player.getDeltaMovement();
-        mc.player.setDeltaMovement(lastDirX * currentSpeed, vel.y, lastDirZ * currentSpeed);
+        mc.player.setDeltaMovement(lastDirX * writeSpeed, vel.y, lastDirZ * writeSpeed);
     }
 
     @Override
