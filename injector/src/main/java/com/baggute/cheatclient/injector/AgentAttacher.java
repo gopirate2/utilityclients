@@ -34,10 +34,11 @@ public final class AgentAttacher {
             throw new IOException("agent jar not found: " + agentJar);
         }
 
-        Map<String, String> verifiedOptions = new LinkedHashMap<>(options);
-        String client = options.get("mod");
-        if (client != null && !client.isBlank() && !"unload".equals(options.get("op"))) {
-            ClientIntegrity.Report report = ClientIntegrity.verify(Path.of(client), options.get("clientSha256"));
+        Map<String, String> effectiveOptions = options == null ? Map.of() : options;
+        Map<String, String> verifiedOptions = new LinkedHashMap<>(effectiveOptions);
+        String client = effectiveOptions.get("mod");
+        if (client != null && !client.isBlank() && !"unload".equals(effectiveOptions.get("op"))) {
+            ClientIntegrity.Report report = ClientIntegrity.verify(Path.of(client), effectiveOptions.get("clientSha256"));
             verifiedOptions.put("clientSha256", report.sha256());
         }
 
@@ -103,7 +104,13 @@ public final class AgentAttacher {
             int split = pair.indexOf('=');
             if (split <= 0) continue;
             String value = pair.substring(split + 1).trim();
-            if (encoded) value = new String(java.util.Base64.getUrlDecoder().decode(value), java.nio.charset.StandardCharsets.UTF_8);
+            if (encoded) {
+                try {
+                    value = new String(java.util.Base64.getUrlDecoder().decode(value), java.nio.charset.StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException malformed) {
+                    continue;
+                }
+            }
             out.put(pair.substring(0, split).trim(), value);
         }
         return out;

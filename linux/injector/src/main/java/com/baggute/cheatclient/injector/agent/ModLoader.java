@@ -56,7 +56,8 @@ final class ModLoader {
     private ModLoader() {
     }
 
-    static boolean load(Instrumentation inst, String jarPath, boolean openGui) {
+    static boolean load(Instrumentation inst, String jarPath, boolean openGui)
+            throws StillRunningException {
         File jar = new File(jarPath);
         if (!jar.isFile()) {
             Relay.log("mod", "client jar not found: " + jarPath);
@@ -90,7 +91,10 @@ final class ModLoader {
                 return existing.getField("moduleManager").get(null) != null
                         && Boolean.TRUE.equals(existing.getMethod("isInitialized").invoke(null))
                         && HookLinkage.ready(existing.getClassLoader());
-            } catch (ReflectiveOperationException failure) { return false; }
+            } catch (ReflectiveOperationException failure) {
+                Relay.log("mod", "could not inspect the already-loaded client: " + unwrap(failure));
+                return false;
+            }
         }
 
         String appended = APPENDED.get(gameLoader);
@@ -329,7 +333,8 @@ final class ModLoader {
         boolean success() { return !requested.isEmpty() && failed.isEmpty() && initialized.containsAll(requested); }
     }
 
-    private static InitResult initialize(File jar, ClassLoader gameLoader, Class<?> minecraft) {
+    private static InitResult initialize(File jar, ClassLoader gameLoader, Class<?> minecraft)
+            throws StillRunningException {
         List<String> done = new ArrayList<>();
         List<String> requested = new ArrayList<>();
         List<String> failed = new ArrayList<>();
@@ -374,11 +379,19 @@ final class ModLoader {
                     });
                     done.add(name);
                     Relay.log("mod", "initialized " + name);
+                } catch (StillRunningException running) {
+                    // Already executing on the game thread and cannot be cancelled: the
+                    // outcome is unknown, so never record it as a failure.
+                    Relay.log("mod", name + " is still running on the game thread; "
+                            + "initialization outcome inconclusive");
+                    throw running;
                 } catch (Throwable failure) {
                     failed.add(name);
                     Relay.log("mod", name + " threw during init: " + unwrap(failure));
                 }
             }
+        } catch (StillRunningException running) {
+            throw running;
         } catch (Throwable failure) {
             failed.add("entrypoint metadata or initializer interface");
             Relay.log("mod", "cannot resolve " + CLIENT_INITIALIZER + ": " + unwrap(failure));
@@ -386,28 +399,40 @@ final class ModLoader {
         return new InitResult(List.copyOf(requested), List.copyOf(done), List.copyOf(failed));
     }
 
+    /**
+     * A game-thread task outlived the wait after it started. Cancellation cannot stop
+     * it, so its outcome is unknown ("still running") rather than a failure.
+     */
+    static final class StillRunningException extends Exception {
+        StillRunningException(String message) { super(message); }
+    }
+
     /** Entrypoints and teardown can touch the world and GLFW only on the game thread. */
     static <T> T onClientThread(Class<?> minecraft, java.util.concurrent.Callable<T> callback) throws Exception {
         Object client = minecraft.getMethod("getInstance").invoke(null);
         if (client == null) throw new IllegalStateException("Minecraft instance is not ready");
-        // A cancelled FutureTask stays runnable in the executor queue; without this
-        // guard a timed-out initializer would still run later and mutate the client
-        // after the agent already reported failure.
-        var expired = new java.util.concurrent.atomic.AtomicBoolean();
+        // 0 = queued, 1 = running, 2 = expired. A timed-out queued task must never run
+        // later; a task that already started cannot be stopped by cancel(false), so its
+        // timeout is reported as "still running" (StillRunningException), never failure.
+        var state = new java.util.concurrent.atomic.AtomicInteger();
         var task = new java.util.concurrent.FutureTask<T>(() -> {
-            if (expired.get()) throw new java.util.concurrent.CancellationException("client initializer timed out before it could run");
+            if (!state.compareAndSet(0, 1))
+                throw new java.util.concurrent.CancellationException("client task timed out before it could run");
             return callback.call();
         });
         minecraft.getMethod("execute", Runnable.class).invoke(client, task);
         try { return task.get(30, java.util.concurrent.TimeUnit.SECONDS); }
         catch (java.util.concurrent.TimeoutException failure) {
-            expired.set(true); task.cancel(false); throw failure;
+            if (state.compareAndSet(0, 2)) { task.cancel(false); throw failure; }
+            if (task.isDone()) return task.get();
+            throw new StillRunningException("game-thread task is still running after 30 seconds");
         } catch (InterruptedException failure) {
-            expired.set(true); task.cancel(false);
             Thread.currentThread().interrupt();
-            throw failure;
+            if (state.compareAndSet(0, 2)) { task.cancel(false); throw failure; }
+            if (task.isDone()) return task.get();
+            throw new StillRunningException("game-thread task is still running after the wait was interrupted");
         } catch (java.util.concurrent.CancellationException failure) {
-            expired.set(true); task.cancel(false); throw failure;
+            state.compareAndSet(0, 2); task.cancel(false); throw failure;
         }
     }
 

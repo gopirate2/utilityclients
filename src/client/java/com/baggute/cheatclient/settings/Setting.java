@@ -29,8 +29,8 @@ public abstract class Setting {
     }
 
     public String getDisplayName() {
-        if (name.equals("sendChatFeedback")) return "Send Chat Feedback";
-        if (name.equals("missChance")) return "Miss Chance (%)";
+        if ("sendChatFeedback".equals(name)) return "Send Chat Feedback";
+        if ("missChance".equals(name)) return "Miss Chance (%)";
         return name;
     }
 
@@ -53,8 +53,9 @@ public abstract class Setting {
 
     /** Restores the captured default. Returns false when nothing was captured. */
     public final boolean resetToDefault() {
-        if (defaultValue == null) return false;
-        fromJson(defaultValue.deepCopy());
+        JsonElement snapshot = defaultValue;
+        if (snapshot == null) return false;
+        fromJson(snapshot.deepCopy());
         return true;
     }
 

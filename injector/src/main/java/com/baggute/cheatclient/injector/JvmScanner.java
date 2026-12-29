@@ -72,9 +72,10 @@ public final class JvmScanner {
         }
 
         /**
-         * True when the process looks like a Minecraft client. Launch wrappers are
-         * excluded first because Prism/CurseForge start their own JVMs whose command
-         * line mentions the game without being it.
+         * True when the process looks like a Minecraft client. Game launch markers
+         * take precedence over launcher hints: Prism's real game JVM carries the
+         * launcher's install path on its classpath. Launcher hints only reject
+         * processes that have no game markers.
          */
         public boolean isMinecraft() {
             if (gameMarkers().length() > 0) return true;
@@ -101,14 +102,14 @@ public final class JvmScanner {
         }
 
         /**
-         * True for a launcher's own JVM (Prism, CurseForge, MultiMC). Those carry
-         * the word "minecraft" on their command line without being the game, and
-         * attaching to one is always a mistake — it cannot load the client.
+         * True for a launcher's own JVM (Prism, CurseForge, MultiMC) when it has no
+         * game launch marker. Those carry the word "minecraft" on their command
+         * line without being the game, and attaching to one is always a mistake —
+         * it cannot load the client.
          */
         public boolean isLauncher() {
             if (gameMarkers().length() > 0) return false;
             String text = (description + " " + commandLine).toLowerCase(Locale.ROOT);
-            if (text.contains("net.minecraft.client.main")) return false;
             for (String launcher : LAUNCHER_HINTS) {
                 if (text.contains(launcher)) return true;
             }
@@ -165,11 +166,12 @@ public final class JvmScanner {
             List<String> parts = tokens(commandLine);
             String gameDir = "";
             String inferred = "";
+            String userDir = "";
             for (int i = 0; i < parts.size(); i++) {
                 String part = parts.get(i);
                 if (part.startsWith("-Duser.dir=")) {
                     String value = part.substring("-Duser.dir=".length()).trim();
-                    if (!value.isEmpty()) return tidy(value);
+                    if (!value.isEmpty()) userDir = tidy(value);
                 }
                 if (part.equals("--gameDir") && i + 1 < parts.size()) {
                     String value = parts.get(i + 1).trim();
@@ -188,6 +190,7 @@ public final class JvmScanner {
                     }
                 }
             }
+            if (!userDir.isEmpty()) return userDir;
             return gameDir.isEmpty() ? inferred : gameDir;
         }
 
@@ -211,7 +214,8 @@ public final class JvmScanner {
 
         /** Drops the trailing separator and any stray quote a launcher left behind. */
         private static String tidy(String value) {            String text = value.replace("\"", "").trim();
-            while (text.length() > 2 && (text.endsWith("\\") || text.endsWith("/"))) {
+            while (text.length() > 2 && (text.endsWith("\\") || text.endsWith("/"))
+                    && !(text.length() == 3 && text.charAt(1) == ':' && Character.isLetter(text.charAt(0)))) {
                 text = text.substring(0, text.length() - 1);
             }
             return text;

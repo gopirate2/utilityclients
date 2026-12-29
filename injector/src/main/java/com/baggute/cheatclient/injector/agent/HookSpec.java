@@ -22,7 +22,29 @@ public record HookSpec(String className, String methodName) {
             if (method.isEmpty()) method = "*";
         }
         if (type.isEmpty()) throw new IllegalArgumentException("missing class name in " + text);
+        for (String segment : type.split("\\.", -1)) {
+            if (!isIdentifier(segment)) {
+                throw new IllegalArgumentException("invalid class name in " + text);
+            }
+        }
+        if (!"*".equals(method) && !isIdentifier(method)) {
+            throw new IllegalArgumentException("invalid method name in " + text);
+        }
         return new HookSpec(type, method);
+    }
+
+    private static boolean isIdentifier(String value) {
+        if (value.isEmpty()) return false;
+        int index = 0;
+        int first = value.codePointAt(index);
+        if (!Character.isJavaIdentifierStart(first)) return false;
+        index += Character.charCount(first);
+        while (index < value.length()) {
+            int codePoint = value.codePointAt(index);
+            if (!Character.isJavaIdentifierPart(codePoint)) return false;
+            index += Character.charCount(codePoint);
+        }
+        return true;
     }
 
     /** {@code a.b.C} as the class file spells it. */

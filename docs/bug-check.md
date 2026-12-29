@@ -1056,3 +1056,53 @@ gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r19b.log)
 ```
+
+## 23. Round-29 audit (apex follow-up, custom loader, settings, attach/scanner, combat follow-up)
+
+### Apex follow-up
+- InstaCatch/PearlCatch require `ender_pearl` only in the pearl phase while `wind_charge` is
+  always required (throwing the last pearl no longer aborts the wind-charge phase).
+- Outstanding fallback heal swaps retry `restoreHealSlot` instead of returning forever.
+- `CrafterMenu` removed from `storageMenu` (its leading slots are a crafting grid); the pending
+  restore queue evicts the oldest entry instead of dropping a fifth restore.
+
+### Settings / custom modules
+- `Setting.getDisplayName` null-safe comparisons; `defaultValue` read once into a local;
+  `ColorSetting` parses integers exactly via `BigDecimal.intValueExact` (fractions/NaN/overflow
+  leave the previous value intact).
+- `CustomModules.load` filters `.jar` case-insensitively; `close()` disables and unregisters
+  custom modules from `ModuleManager` before closing loaders so reload registers fresh
+  instances; load failures are appended to diagnostics and the report is written in `finally`;
+  `ModuleManager.hasSecondaryKey` iterates `getSettings()` consistently.
+
+### Injector
+- `ModLoader.onClientThread` uses an atomic queued/running/expired state: a running initializer
+  timeout raises `StillRunningException` and `ClientAgent` reports the inconclusive
+  `AGENT_LOADED` stage rather than claiming FAILED; existing-client reflection failure logs.
+- `RuntimePatcher.PatchSummary` lists unloaded targets under `pending` and `complete()` now
+  requires `verified > 0` (pending remains informational so a partial fixture/late-loaded class
+  cannot turn a working install into FAILED).
+- `ClientAgent.appendJar` memoizes canonical paths (no duplicate classpath entry / JarFile
+  leak); `matchesDigest` streams SHA-256 under a 64 MiB cap.
+- `AgentAttacher` tolerates null options and skips malformed Base64 pairs;
+  `JvmScanner` takes the last non-empty `-Duser.dir=`, preserves drive-root separators, and
+  corrects the launcher-first comment/dead check; `HookSpec.parse` validates dot-separated
+  class segments and method names/`*`.
+
+### Combat follow-up / misc
+- `AutoXbow` stores `getUseItem().copy()` so in-place stack changes are detected;
+  `ShieldBreaker` recaptures `previousSlot` immediately before the EQUIP swap, clears
+  `firstBlockDetectedMs` when blocking ends and ends a spam-mace burst when the target stops
+  blocking.
+- `SeedCrackerX.sendChatFeedback` is not dead: `kaptainwutax.seedcrackerX.util.Log` consults
+  `FeedbackPolicy.enabled("SeedCrackerX")`, which reads that persistent `BoolSetting`. No change.
+
+Verification after round 29:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r19c.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r19c.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r19c.log)
+```

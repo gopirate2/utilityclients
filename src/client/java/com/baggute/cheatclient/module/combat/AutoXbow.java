@@ -765,7 +765,7 @@ public final class AutoXbow extends Module {
                 } else {
                     pendingRelease = true;
                     pendingReleaseOwner = mc.player;
-                    pendingReleaseUse = mc.player.getUseItem();
+                    pendingReleaseUse = mc.player.getUseItem().copy();
                 }
             }
             chargingCrossbow = false;

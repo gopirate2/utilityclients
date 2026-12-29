@@ -141,7 +141,11 @@ public final class ApexImpl {
     }
 
     private static void queuePendingRestore(java.util.List<Owned> queue, Owned state) {
-        if (!queue.contains(state) && queue.size() < 4) queue.add(state);
+        if (queue.contains(state)) return;
+        // Evict the oldest held restore rather than silently dropping the newest:
+        // a full queue must not strand the most recent armour/hotbar swap.
+        if (queue.size() >= 4) queue.remove(0);
+        queue.add(state);
     }
 
     /** Retries inventory restores refused during teardown; bounded so nothing lingers forever. */
@@ -711,7 +715,7 @@ public final class ApexImpl {
         // A catch is only worth starting when the wind charge to catch with is
         // present: otherwise the pearl would be thrown and never answered, then
         // thrown again on the next timeout.
-        if (!hasItem(mc, "ender_pearl") || !hasItem(mc, "wind_charge")) {
+        if ((state.phase == 0 && !hasItem(mc, "ender_pearl")) || !hasItem(mc, "wind_charge")) {
             finishOwned(mc, state);
             return;
         }
@@ -1002,7 +1006,7 @@ public final class ApexImpl {
 
     private static void pearlCatch(Minecraft mc, int tick) {
         Owned state = owned();
-        if (!hasItem(mc, "ender_pearl") || !hasItem(mc, "wind_charge")) {
+        if ((state.pearlPhase == 0 && !hasItem(mc, "ender_pearl")) || !hasItem(mc, "wind_charge")) {
             if (finishOwned(mc, state)) { state.pearlPhase = 0; state.phaseTicks = 0; }
             return;
         }
@@ -1284,7 +1288,7 @@ public final class ApexImpl {
         if (slot < 0) {
             // Fall back to the main inventory: the description promises the
             // hotbar is checked first and the inventory second.
-            if (state.healSourceSlot >= 0) return; // previous fallback swap is still echoing
+            if (state.healSourceSlot >= 0) { restoreHealSlot(mc, state); return; }
             if (mc.player.containerMenu != mc.player.inventoryMenu) return;
             int source = -1;
             for (int menuSlot = 9; menuSlot < 36; menuSlot++) {
@@ -1532,8 +1536,7 @@ public final class ApexImpl {
         return menu instanceof net.minecraft.world.inventory.ChestMenu
                 || menu instanceof net.minecraft.world.inventory.ShulkerBoxMenu
                 || menu instanceof net.minecraft.world.inventory.DispenserMenu
-                || menu instanceof net.minecraft.world.inventory.HopperMenu
-                || menu instanceof net.minecraft.world.inventory.CrafterMenu;
+                || menu instanceof net.minecraft.world.inventory.HopperMenu;
     }
 
     private static void invCleaner(Minecraft mc, int tick) {

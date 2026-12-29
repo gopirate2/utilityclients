@@ -176,6 +176,13 @@ follow-up work remains.
 | 166 | ComboRegressionChecks stage-0 wait + finally restore; TestBridge port/cleanup + Origin/Host checks; ModuleStats immutable error snapshot | Testing | Fixed |
 | 167 | CaptureHider confirmed-release tracking + synchronization; RemoteClient cap errors + cleanup masking; ClientJar manifest fallback + null describe | Injector | Fixed |
 | 168 | AutoBreachSwap/AutoStunSlam/AutoMace player-world ownership reset; AutoPearlCatch prediction matching | Combat | Fixed |
+| 169 | Apex follow-up: pearl gate per phase, heal fallback restore retry, CrafterMenu removed, pending queue evicts oldest | Apex | Fixed |
+| 170 | Setting null-safe display names + single-read default; ColorSetting exact integer parsing | Settings | Fixed |
+| 171 | CustomModules case-insensitive jar load, unregister on close, failure diagnostics/report, hasSecondaryKey getSettings | Custom/Loader | Fixed |
+| 172 | ModLoader StillRunningException + reflection log; RuntimePatcher pending/verified>0; ClientAgent appendJar memo + bounded matchesDigest | Injector | Fixed |
+| 173 | AgentAttacher null options/Base64; JvmScanner last user.dir + drive roots + comment; HookSpec name validation | Injector | Fixed |
+| 174 | AutoXbow use-item copy; ShieldBreaker previousSlot recapture, firstBlockDetectedMs clear, spam burst stops when block ends | Combat | Fixed |
+| 175 | SeedCrackerX sendChatFeedback verified via FeedbackPolicy (not a bug) | Misc | Accepted |
 
 ## Verification
 

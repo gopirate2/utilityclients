@@ -50,16 +50,21 @@ final class RuntimePatcher implements ClassFileTransformer {
     private final Map<String, Set<String>> verified = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> expected = new ConcurrentHashMap<>();
     private final Set<String> failed = ConcurrentHashMap.newKeySet();
-    private final Set<String> startupWoven = ConcurrentHashMap.newKeySet();
 
-    /** Verified callbacks and per-class failures from one patch pass. */
-    record PatchSummary(int verified, List<String> failed, List<String> missing) {
-        boolean complete() { return failed.isEmpty() && missing.isEmpty(); }
+    /** Verified callbacks, failures, missing sites and unloaded targets from one pass. */
+    record PatchSummary(int verified, List<String> failed, List<String> missing, List<String> pending) {
+        boolean complete() {
+            // pending targets are informational: a synthetic/partial fixture or a class that
+            // loads later in startup has no hook sites yet, but must not turn a working
+            // install into FAILED. A pass with zero verified callbacks is still incomplete.
+            return verified > 0 && failed.isEmpty() && missing.isEmpty();
+        }
 
         String describe() {
             StringBuilder text = new StringBuilder(verified + " runtime callback(s) verified");
             if (!failed.isEmpty()) text.append("; failed: ").append(failed);
             if (!missing.isEmpty()) text.append("; missing: ").append(missing);
+            if (!pending.isEmpty()) text.append("; pending: ").append(pending);
             return text.toString();
         }
     }
@@ -67,7 +72,7 @@ final class RuntimePatcher implements ClassFileTransformer {
     static synchronized PatchSummary patch(Instrumentation inst) {
         if (!inst.isRetransformClassesSupported()) {
             Relay.log("runtime", "this JVM does not support runtime hooks");
-            return new PatchSummary(0, List.of("JVM does not support retransformation"), List.of());
+            return new PatchSummary(0, List.of("JVM does not support retransformation"), List.of(), List.of());
         }
         ClassLoader gameLoader = null;
         boolean found = false;
@@ -78,11 +83,11 @@ final class RuntimePatcher implements ClassFileTransformer {
         }
         if (!found) {
             Relay.log("runtime", "runtime hooks not installed: Minecraft is not loaded");
-            return new PatchSummary(0, List.of("net.minecraft.client.Minecraft not loaded"), List.of());
+            return new PatchSummary(0, List.of("net.minecraft.client.Minecraft not loaded"), List.of(), List.of());
         }
         if (!HookLinkage.ready(gameLoader)) {
             Relay.log("runtime", "runtime hooks not installed: hook linkage preflight failed");
-            return new PatchSummary(0, List.of("hook linkage preflight failed"), List.of());
+            return new PatchSummary(0, List.of("hook linkage preflight failed"), List.of(), List.of());
         }
         RuntimePatcher transformer = ACTIVE.get(inst);
         if (transformer == null) {
@@ -93,12 +98,13 @@ final class RuntimePatcher implements ClassFileTransformer {
         transformer.verified.clear();
         transformer.expected.clear();
         transformer.failed.clear();
-        transformer.startupWoven.clear();
         Set<String> attempted = new LinkedHashSet<>();
+        Set<String> loaded = new LinkedHashSet<>();
         Set<String> failures = new LinkedHashSet<>();
         for (Class<?> type : inst.getAllLoadedClasses()) {
             String internal = type.getName().replace('.', '/');
             if (type.getClassLoader() != gameLoader || !TARGETS.contains(internal)) continue;
+            loaded.add(internal);
             if (!inst.isModifiableClass(type)) {
                 Relay.log("runtime", type.getName() + " is not modifiable");
                 failures.add(type.getName() + " (not modifiable)");
@@ -117,7 +123,7 @@ final class RuntimePatcher implements ClassFileTransformer {
         }
         List<String> missing = new ArrayList<>();
         for (String name : attempted) {
-            if (transformer.failed.contains(name) || transformer.startupWoven.contains(name)) continue;
+            if (transformer.failed.contains(name)) continue;
             Set<String> want = transformer.expected.getOrDefault(name, Set.of());
             Set<String> got = transformer.verified.getOrDefault(name, Set.of());
             if (want.isEmpty() && got.isEmpty()) {
@@ -128,8 +134,13 @@ final class RuntimePatcher implements ClassFileTransformer {
                 if (!got.contains(callback)) missing.add(name.replace('/', '.') + "#" + callback);
             }
         }
+        List<String> pending = new ArrayList<>();
+        for (String name : TARGETS.stream().sorted().toList()) {
+            if (!loaded.contains(name)) pending.add(name.replace('/', '.') + " (not loaded)");
+        }
         int verifiedCount = transformer.verified.values().stream().mapToInt(Set::size).sum();
-        PatchSummary summary = new PatchSummary(verifiedCount, List.copyOf(failures), List.copyOf(missing));
+        PatchSummary summary = new PatchSummary(verifiedCount, List.copyOf(failures),
+                List.copyOf(missing), List.copyOf(pending));
         Relay.log("runtime", summary.describe());
         return summary;
     }
@@ -141,8 +152,7 @@ final class RuntimePatcher implements ClassFileTransformer {
             byte[] rewritten = rewrite(name, bytes);
             if (rewritten == null) {
                 // Startup mixins already own this class, or its hook sites did not
-                // match; record both cases so patch() can tell them apart.
-                if (startupWoven(bytes)) startupWoven.add(name);
+                // match; record the callbacks present in the bytes as-is.
                 record(name, bytes, bytes);
                 return null;
             }
@@ -152,7 +162,6 @@ final class RuntimePatcher implements ClassFileTransformer {
                 return null;
             }
             failed.remove(name);
-            startupWoven.remove(name);
             record(name, bytes, rewritten);
             return rewritten;
         }
@@ -170,12 +179,6 @@ final class RuntimePatcher implements ClassFileTransformer {
         if (want.isEmpty()) expected.remove(name); else expected.put(name, want);
         Set<String> got = callbacksIn(name, result);
         if (got.isEmpty()) verified.remove(name); else verified.put(name, got);
-    }
-
-    private static boolean startupWoven(byte[] bytes) {
-        ClassNode node = new ClassNode();
-        new ClassReader(bytes).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-        return node.methods.stream().anyMatch(m -> m.name.contains("utilityclient$"));
     }
 
     /** Static hook calls actually present in the verified class bytes. */

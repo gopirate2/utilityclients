@@ -32,10 +32,15 @@ public final class ClientAgent {
     /** Hooks already rewritten in this JVM; a second inject must not duplicate them. */
     private static final Set<String> INSTALLED = new LinkedHashSet<>();
 
+    /** Canonical paths already appended; each successful append leaves its JarFile open. */
+    private static final Set<String> APPENDED_JARS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private static final String PORT_PROPERTY = "utilityclient.injector.port";
     private static final String HOST_PROPERTY = "utilityclient.injector.host";
     private static final String STEALTH_PROPERTY = "utilityclient.stealth";
     private static final String PAYLOAD_RESOURCE = "/bootstrap/hooks.jar";
+    /** Cap for a cached hook payload read back from shared temp for verification. */
+    private static final long MAX_PAYLOAD_CACHE_BYTES = 64L * 1024 * 1024;
 
     private ClientAgent() {
     }
@@ -169,6 +174,12 @@ public final class ClientAgent {
             } else {
                 Relay.stage("FAILED", "Client did not initialize; review target log and check Fabric API/game version");
             }
+        } catch (ModLoader.StillRunningException stillRunning) {
+            // The initializer is still executing on the game thread; neither READY nor
+            // FAILED is truthful, so report the inconclusive outcome and stop here.
+            Relay.log("agent", stillRunning.getMessage() + "; client initialization outcome inconclusive");
+            Relay.stage("AGENT_LOADED", "Agent loaded; client initializer is still running on the game "
+                    + "thread, so initialization is inconclusive — check the target log before retrying");
         } catch (Throwable failure) {
             Relay.stage("FAILED", "Target initialization failed: " + unwrap(failure));
             record("agent failure: " + failure);
@@ -222,6 +233,17 @@ public final class ClientAgent {
             Relay.log("agent", "extra jar not found: " + path);
             return;
         }
+        String canonical;
+        try {
+            canonical = file.getCanonicalPath();
+        } catch (java.io.IOException failure) {
+            Relay.log("agent", "could not resolve extra jar " + path + ": " + failure);
+            return;
+        }
+        if (!APPENDED_JARS.add(canonical)) {
+            Relay.log("agent", "extra jar already on system classpath: " + canonical);
+            return;
+        }
         JarFile jar = null;
         try {
             jar = new JarFile(file);
@@ -229,10 +251,11 @@ public final class ClientAgent {
             // deliberately left open; only a failed append gives it back.
             inst.appendToSystemClassLoaderSearch(jar);
             jar = null;
-            Relay.log("agent", "appended to system classpath: " + file.getAbsolutePath());
+            Relay.log("agent", "appended to system classpath: " + canonical);
             Relay.log("agent", "note: Fabric's Knot ignores system-path jars, so the game "
                     + "will not see these classes; --mod is the flag that works there");
         } catch (Throwable failure) {
+            APPENDED_JARS.remove(canonical);
             if (jar != null) try { jar.close(); } catch (Throwable ignored) { }
             Relay.log("agent", "could not append " + path + ": " + failure);
         }
@@ -445,9 +468,21 @@ public final class ClientAgent {
 
     private static boolean matchesDigest(java.nio.file.Path file, String digest) {
         try {
-            byte[] content = java.nio.file.Files.readAllBytes(file);
-            return digest.equals(java.util.HexFormat.of().formatHex(
-                    java.security.MessageDigest.getInstance("SHA-256").digest(content)));
+            // The cache lives in shared temp and can be substituted: never buffer it
+            // whole, and stop as soon as the file exceeds the payload cap.
+            if (java.nio.file.Files.size(file) > MAX_PAYLOAD_CACHE_BYTES) return false;
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            try (InputStream in = java.nio.file.Files.newInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                long total = 0;
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    total += read;
+                    if (total > MAX_PAYLOAD_CACHE_BYTES) return false;
+                    md.update(buffer, 0, read);
+                }
+            }
+            return digest.equals(java.util.HexFormat.of().formatHex(md.digest()));
         } catch (Exception unreadable) { return false; }
     }
 

@@ -14,6 +14,8 @@ import java.util.jar.JarFile;
 public final class CustomModules implements AutoCloseable {
     public static final String SERVICE = "META-INF/services/com.baggute.cheatclient.api.ModuleProvider";
     private final List<URLClassLoader> loaders = new ArrayList<>();
+    private final List<Module> registered = new ArrayList<>();
+    private ModuleManager registeredWith;
     private final List<String> diagnostics = new ArrayList<>();
     private final Map<Path,String> loadedFiles = new HashMap<>();
     public static Path directory() { return Storage.root().resolve("utilityclient/modules"); }
@@ -29,7 +31,7 @@ public final class CustomModules implements AutoCloseable {
                 }
             }
             List<Path> jars;
-            try (var files = Files.list(directory)) { jars = files.filter(p -> p.getFileName().toString().endsWith(".jar")).sorted().limit(65).toList(); }
+            try (var files = Files.list(directory)) { jars = files.filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")).sorted().limit(65).toList(); }
             if (jars.size() > 64) throw new IOException("At most 64 custom JARs are supported");
             for (Path path : jars) {
                 URLClassLoader loader = null;
@@ -64,6 +66,8 @@ public final class CustomModules implements AutoCloseable {
                         batch.addAll(modules);
                     }
                     manager.registerCustom(batch);
+                    registeredWith = manager;
+                    registered.addAll(batch);
                     loadedFiles.put(key,fingerprint);
                     loaders.add(loader); loader = null;
                     diagnostics.add(path.getFileName() + ": loaded " + batch.size() + " modules");
@@ -72,10 +76,17 @@ public final class CustomModules implements AutoCloseable {
                     UtilityClient.LOGGER.warn("Custom module JAR failed: {}", path.getFileName(), error);
                 } finally { if (loader != null) try { loader.close(); } catch (IOException ignored) {} }
             }
-            Files.write(directory.resolve("load-report.txt"), diagnostics, StandardCharsets.UTF_8);
-        } catch (IOException error) { UtilityClient.LOGGER.warn("Custom module folder unavailable", error); }
+        } catch (IOException error) {
+            diagnostics.add("Custom module load failed: " + error.getClass().getSimpleName() + ": " + error.getMessage());
+            UtilityClient.LOGGER.warn("Custom module folder unavailable", error);
+        } finally {
+            try { Files.write(directory.resolve("load-report.txt"), diagnostics, StandardCharsets.UTF_8); }
+            catch (IOException error) { UtilityClient.LOGGER.warn("Custom module load report unavailable", error); }
+        }
     }
     @Override public void close() {
+        if (registeredWith != null) registeredWith.unregisterCustom(registered);
+        registered.clear();
         for (URLClassLoader loader : loaders) try { loader.close(); } catch (IOException ignored) {}
         loaders.clear();
         loadedFiles.clear();

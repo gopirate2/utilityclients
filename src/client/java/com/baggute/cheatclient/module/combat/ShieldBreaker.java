@@ -209,6 +209,8 @@ public class ShieldBreaker extends Module {
         targetWasBlocking = blocking;
 
         if (!blocking) {
+            // Re-raise must start the delay window again instead of reusing a stale timestamp.
+            firstBlockDetectedMs = 0L;
             if (shieldStun.get() && stunTicksRemaining > 0) {
                 stunTicksRemaining--;
                 doStun(mc, target);
@@ -251,7 +253,9 @@ public class ShieldBreaker extends Module {
         if (maceSlot < 0) maceSlot = findMaceSlot(mc);
         if (maceSlot < 0) { logMissingMace(); abort(); return; }
 
-        if (previousSlot < 0) previousSlot = mc.player.getInventory().getSelectedSlot();
+        // Recapture immediately before the swap: a manual slot change while EQUIP waited
+        // on the arbiter must not be overwritten by a stale return slot.
+        previousSlot = mc.player.getInventory().getSelectedSlot();
         if (Stealth.swapSlot(mc, maceSlot)) { ownedMace = true; ownedSlot = maceSlot; owner = mc.player; enter(State.ATTACK); }
     }
 
@@ -283,6 +287,7 @@ public class ShieldBreaker extends Module {
         Player target = resolveTarget(mc);
         if (target == null || !Stealth.inEntityReach(mc.player, target)) { endBurst(); return; }
         if (stateTicks > 80 * Math.max(1, attacksPerBurst.get())) { endBurst(); return; }
+        if (!target.isBlocking()) { endBurst(); return; }
 
         // Alternate: the animation tick keeps the click rate and the packet stream
         // in the same shape a fast player produces.

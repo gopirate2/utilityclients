@@ -196,6 +196,20 @@ public class ModuleManager {
         for (Module module : batch) ensureKeybind(module);
         for (Module module : batch) register(module);
     }
+    /**
+     * Removes custom modules from every registry so a closed loader's modules
+     * cannot stay active or block a later reload with duplicate names.
+     */
+    public void unregisterCustom(java.util.Collection<? extends Module> batch) {
+        for (Module module : batch) {
+            if (module == null) continue;
+            try { if (module.isEnabled()) module.setEnabled(false); }
+            catch (Throwable failure) { UtilityClient.LOGGER.warn("[ModuleManager] disabling custom module '{}' failed", module.getName(), failure); }
+            modules.remove(module);
+            List<Module> category = byCategory.get(module.getCategory());
+            if (category != null) category.remove(module);
+        }
+    }
     private void register(Module module) {
         // A duplicate name breaks getByName, the config keys and the HUD list, so
         // the first module to claim a name keeps it and the import is dropped.
@@ -222,7 +236,7 @@ public class ModuleManager {
     }
 
     private boolean hasSecondaryKey(Module m, int keyCode) {
-        for (Setting s : m.getPersistentSettings()) {
+        for (Setting s : m.getSettings()) {
             if (s instanceof KeybindSetting ks && !"keybind".equals(ks.getName()) && ks.getKey() == keyCode) return true;
         }
         return false;
