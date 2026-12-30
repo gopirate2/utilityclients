@@ -1106,3 +1106,50 @@ gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r19c.log)
 ```
+
+## 24. Round-30 audit (render overlay, injector UI shutdown, GUI hit-testing, automation)
+
+### Render
+- `HudOverlay`: generic overlay widgets draw the same `hasWidgetBackground` fill as the
+  in-game HUD; `visible()` is no longer synchronized on the hot path (volatile cached state,
+  native `readAffinity` at most once per second); `lastError`/`lastPaint` are volatile,
+  `show()` clears `lastError` on success and `shutdown()` resets `failed`/`lastError`.
+- `CaptureGuard`: failed handle-accessor lookups are cached via a `lookupDone` sentinel;
+  `PotionWidget.drawStackIcons` advances 18 px so 16 px icons no longer overlap.
+
+### Injector UI
+- `InjectorFrame`: a `closing || !isDisplayable()` guard protects every EDT completion and
+  dialog callback after `windowClosed`; the startup Fabric install runs through the shared
+  worker with `busy` tracking and completion finalisation instead of an untracked
+  `SwingWorker`; `ProcessInfo.uptime` is taken from the worker snapshot instead of the EDT;
+  terminal log events and worker callbacks share one atomic `operationDone` finalizer;
+  `refreshTargets` rejects when closing, the timer stops and drops queued ticks, and submit
+  paths catch `RejectedExecutionException`; `LogServer.close()` (up to 1 s reader join) runs
+  on a daemon thread instead of the EDT.
+- `RuntimePatcher`: startup-woven classes (`utilityclient$` handlers) are tracked again in
+  `startupWoven`: their pre-woven handlers count as verified callbacks and they are skipped
+  by the missing-hook check, so reattaching to a mixin-injected client is no longer reported
+  as FAILED while `complete()` still requires `verified > 0` for fresh installs.
+
+### GUI / automation
+- `ThemesScreen`: preset-popup clicks are consumed inside the popup (invalid cells included,
+  column by comparison) and Back commits a live edit before closing.
+- `HudEditorScreen`: dragging snaps raw screen coordinates to the 10 px grid before dividing
+  by the HUD scale; widget hit-testing iterates in reverse draw order.
+- `CustomModulesScreen`: draw and hit-test share the label array and only drawn rects hit.
+- `AutoWalk`: turning `onlyForward` off restores any suppressed strafe keys immediately
+  instead of leaving them dead until disable. `AutoMine`: a forced stop now goes through the
+  arbiter first; with `holdAttack=false` the module no longer calls start/continue while
+  vanilla owns the mining (duplicate progress/packets removed).
+- `AutoPot` abort ignoring `Stealth.restoreSlot` was checked and rejected: `restoreSlot` is
+  `void` and already queues the restore in `Stealth` when a swap is deferred.
+
+Verification after round 30:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r19d.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r19d.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r19d.log)
+```

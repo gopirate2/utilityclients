@@ -69,8 +69,15 @@ public final class AutoMine extends Module {
             return;
         }
 
-        if (!holdAttack.get() && (mc.options == null || !mc.options.keyAttack.isDown())) {
-            abort(mc);
+        if (!holdAttack.get()) {
+            // The player is holding attack: vanilla's own continueAttack performs the
+            // mining. Running the same start/continue calls here duplicated progress
+            // and packets, so this mode only enforces the key gate.
+            if (mc.options == null || !mc.options.keyAttack.isDown()) {
+                abort(mc);
+                return;
+            }
+            if (target != null) abort(mc);
             return;
         }
 
@@ -113,7 +120,9 @@ public final class AutoMine extends Module {
         if (pendingAbort) {
             // Disabled modules do not tick: still end the destroy action rather
             // than leaving the game mining after the module is switched off.
-            if (mc.gameMode != null && mc.player != null) mc.gameMode.stopDestroyBlock();
+            // Respect the arbiter when it accepts the stop; only fall back to the
+            // direct call if it still refuses (module is disabled, so it cannot tick).
+            if (mc.gameMode != null && mc.player != null && !stopMining(mc)) mc.gameMode.stopDestroyBlock();
             pendingAbort = false;
         }
     }

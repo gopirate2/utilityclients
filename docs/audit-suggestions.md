@@ -183,6 +183,12 @@ follow-up work remains.
 | 173 | AgentAttacher null options/Base64; JvmScanner last user.dir + drive roots + comment; HookSpec name validation | Injector | Fixed |
 | 174 | AutoXbow use-item copy; ShieldBreaker previousSlot recapture, firstBlockDetectedMs clear, spam burst stops when block ends | Combat | Fixed |
 | 175 | SeedCrackerX sendChatFeedback verified via FeedbackPolicy (not a bug) | Misc | Accepted |
+| 176 | HudOverlay widget background + throttled visible() + volatile error state; CaptureGuard lookupDone; PotionWidget row spacing | Render | Fixed |
+| 177 | InjectorFrame closing guards, shared worker startup install, uptime off EDT, single operationDone finalizer, timer/submit guards, async LogServer close | Injector | Fixed |
+| 178 | Themes popup click consumption + Back commit; HudEditor screen-grid snap + reverse hit order; CustomModules drawn-rect buttons | GUI | Fixed |
+| 179 | AutoWalk stolen-key restore on onlyForward off; AutoMine arbiter-gated stop + holdAttack=false lets vanilla mine | Automation | Fixed |
+| 180 | RuntimePatcher startupWoven tracking restored for reattach verification | Injector | Fixed |
+| 181 | AutoPot abort restoreSlot result check rejected (void + internal queue) | Automation | Accepted |
 
 ## Verification
 

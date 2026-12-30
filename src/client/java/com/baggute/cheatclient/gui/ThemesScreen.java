@@ -285,8 +285,8 @@ public final class ThemesScreen extends Screen {
     }
     @Override public boolean mouseClicked(MouseButtonEvent event,boolean doubled){
         Layout l=layout();double mx=event.x(),my=event.y();
-        if(presetOpen){int top=presetTop(l),cw=l.ew()/2,index=(int)((my-top)/18)*2+(int)((mx-l.x())/cw);if(inside(mx,my,l.x(),top,l.ew(),((presets.size()+1)/2)*18)&&index>=0&&index<presets.size()){preset(index);return true;}presetOpen=false;}
-        if(inside(mx,my,l.x()+l.w()-38,10,38,18)){onClose();return true;}
+        if(presetOpen){int top=presetTop(l),cw=l.ew()/2,index=(int)((my-top)/18)*2+(mx<l.x()+cw?0:1);if(inside(mx,my,l.x(),top,l.ew(),((presets.size()+1)/2)*18)){if(index>=0&&index<presets.size())preset(index);return true;}presetOpen=false;}
+        if(inside(mx,my,l.x()+l.w()-38,10,38,18)){if(commit())onClose();return true;}
         if(inside(mx,my,l.x()+l.w()-82,10,38,18)){undo();return true;}
         if(inside(mx,my,l.x(),height-38,l.w(),20)){
             if(!commit())return true;int action=(int)((mx-l.x())/(l.w()/4));

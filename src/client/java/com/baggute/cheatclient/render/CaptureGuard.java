@@ -87,7 +87,10 @@ public final class CaptureGuard {
             System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
 
     /** Cached accessor for the raw GLFW handle inside {@code net.minecraft.client.Window}. */
-    private static java.lang.reflect.Method handleAccessor;
+    private static volatile java.lang.reflect.Method handleAccessor;
+
+    /** Set once the accessor scan has run, even when it found nothing. */
+    private static volatile boolean lookupDone;
 
     private static volatile User32Ext user32;
     private static volatile boolean resolved;
@@ -161,19 +164,22 @@ public final class CaptureGuard {
         if (window == null) return 0L;
         try {
             java.lang.reflect.Method accessor = handleAccessor;
-            if (accessor == null) {
-                for (String name : new String[]{"getWindow", "handle", "getHandle"}) {
-                    try {
-                        java.lang.reflect.Method candidate = window.getClass().getMethod(name);
-                        if (candidate.getReturnType() == long.class) {
-                            accessor = candidate;
-                            break;
+            if (!lookupDone) {
+                if (accessor == null) {
+                    for (String name : new String[]{"getWindow", "handle", "getHandle"}) {
+                        try {
+                            java.lang.reflect.Method candidate = window.getClass().getMethod(name);
+                            if (candidate.getReturnType() == long.class) {
+                                accessor = candidate;
+                                break;
+                            }
+                        } catch (NoSuchMethodException ignored) {
+                            // Try the next spelling.
                         }
-                    } catch (NoSuchMethodException ignored) {
-                        // Try the next spelling.
                     }
+                    handleAccessor = accessor;
                 }
-                handleAccessor = accessor;
+                lookupDone = true;
             }
             if (accessor == null) return 0L;
             return (long) accessor.invoke(window);

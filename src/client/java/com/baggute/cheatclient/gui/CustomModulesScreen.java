@@ -16,6 +16,7 @@ public final class CustomModulesScreen extends Screen {
     private final Screen parent;
     private String path="", message="Use INSTALL EXAMPLE to try a working custom module without compiling anything.";
     private int scroll;
+    private static final String[] LABELS={"OPEN FOLDER","COPY PATH","OPEN SDK","INSTALL EXAMPLE","RELOAD"};
     public CustomModulesScreen(Screen parent) { super(Component.literal("Custom modules"));this.parent=parent; }
     @Override public boolean isPauseScreen() { return false; }
     @Override public void onClose() { Minecraft.getInstance().gui.setScreen(parent); }
@@ -29,9 +30,8 @@ public final class CustomModulesScreen extends Screen {
         g.text(font,"2. Close this panel, search for its module name, then enable or bind it.",x,y,Ui.MUTED, Ui.textShadow());y+=20;
         String folder=CustomModules.directory().toString();
         g.text(font,font.plainSubstrByWidth(folder,w),x,y,Ui.TEXT, Ui.textShadow());y+=20;
-        String[] labels={"OPEN FOLDER","COPY PATH","OPEN SDK","INSTALL EXAMPLE","RELOAD"};
         int buttonWidth=Math.max(1,w/5);
-        for(int i=0;i<labels.length;i++) { g.fill(x+i*buttonWidth,y,x+(i+1)*buttonWidth-4,y+22,Ui.SOFT);g.text(font,font.plainSubstrByWidth(labels[i],buttonWidth-8),x+i*buttonWidth+4,y+7,Ui.TEXT, Ui.textShadow()); }
+        for(int i=0;i<LABELS.length;i++) { g.fill(x+i*buttonWidth,y,x+(i+1)*buttonWidth-4,y+22,Ui.SOFT);g.text(font,font.plainSubstrByWidth(LABELS[i],buttonWidth-8),x+i*buttonWidth+4,y+7,Ui.TEXT, Ui.textShadow()); }
         y+=32;g.text(font,"Paste the full path to your module JAR (Ctrl+V), then press Enter:",x,y,Ui.MUTED, Ui.textShadow());y+=14;
         g.fill(x,y,x+w,y+22,Ui.SOFT);g.text(font,font.plainSubstrByWidth(path.isEmpty()?"C:\\path\\MyModules.jar":path,w-12),x+6,y+7,Ui.TEXT, Ui.textShadow());y+=30;
         for(var line:font.split(Component.literal(message),w)) { g.text(font,line,x,y,Ui.accentFaded(1), Ui.textShadow());y+=11; }
@@ -45,7 +45,9 @@ public final class CustomModulesScreen extends Screen {
     @Override public boolean mouseClicked(MouseButtonEvent event,boolean doubled) {
         int x=left(),y=top()+74,w=Math.min(650,width-x-12);
         if(event.button()==0&&event.x()>=x&&event.x()<x+w&&event.y()>=y&&event.y()<y+22) {
-            int button=(int)((event.x()-x)/Math.max(1,w/5));
+            int buttonWidth=Math.max(1,w/5),button=-1;
+            for(int i=0;i<LABELS.length;i++) if(event.x()>=x+i*buttonWidth&&event.x()<x+(i+1)*buttonWidth-4) { button=i;break; }
+            if(button<0) return true;
             try {
                 switch(button) {
                     case 0,2 -> { Path folder=button==2?CustomModules.directory().resolve("SDK"):CustomModules.directory();java.nio.file.Files.createDirectories(folder);net.minecraft.util.Util.getPlatform().openPath(folder);message="Folder: "+folder; }

@@ -98,6 +98,12 @@ public final class AutoWalk extends Module {
             suppress(mc.options.keyDown);
             suppress(mc.options.keyLeft);
             suppress(mc.options.keyRight);
+        } else if (!stolen.isEmpty()) {
+            // Turning onlyForward off must hand back any strafe key already suppressed;
+            // a still-held key emits no new event, so it would stay dead until disable.
+            for (KeyMapping key : stolen.keySet())
+                key.setDown(com.baggute.cheatclient.util.PhysicalInput.down(mc, key));
+            stolen.clear();
         }
 
         holdForward(mc);

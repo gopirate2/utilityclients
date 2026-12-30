@@ -81,7 +81,7 @@ public final class HudOverlay {
     /** Opaque panel colour; alpha is meaningless in a non-layered window. */
     private static final int PANEL = 0xFF0E1319;
 
-    private static Pointer hwnd;
+    private static volatile Pointer hwnd;
     private static Pointer classInstance;
     private static boolean classRegistered;
     private static Pointer memoryDc;
@@ -99,24 +99,36 @@ public final class HudOverlay {
     private static volatile boolean excluded;
     private static volatile boolean shown;
     private static volatile boolean failed;
-    private static String lastError = "not created";
-    private static long lastPaint;
+    private static volatile String lastError = "not created";
+    private static volatile long lastPaint;
     private static long lastShowAttempt;
+    private static volatile long lastAffinityCheck;
+
+    /** Minimum interval between native affinity read-backs on the per-frame path. */
+    private static final long AFFINITY_VERIFY_INTERVAL_MS = 1_000L;
 
     private HudOverlay() {
     }
 
     /** True while the overlay window is on screen and known to be excluded. */
-    public static synchronized boolean visible() {
+    public static boolean visible() {
         if (!shown || !excluded || hwnd == null) return false;
-        if (CaptureGuard.readAffinity(Pointer.nativeValue(hwnd)) != WDA_EXCLUDEFROMCAPTURE) {
-            excluded = false;
-            failed = true;
-            lastError = "overlay exclusion lost or unreadable";
-            hide();
-            return false;
+        long now = System.currentTimeMillis();
+        if (now - lastAffinityCheck < AFFINITY_VERIFY_INTERVAL_MS) return true;
+        synchronized (HudOverlay.class) {
+            if (!shown || !excluded || hwnd == null) return false;
+            now = System.currentTimeMillis();
+            if (now - lastAffinityCheck < AFFINITY_VERIFY_INTERVAL_MS) return true;
+            lastAffinityCheck = now;
+            if (CaptureGuard.readAffinity(Pointer.nativeValue(hwnd)) != WDA_EXCLUDEFROMCAPTURE) {
+                excluded = false;
+                failed = true;
+                lastError = "overlay exclusion lost or unreadable";
+                hide();
+                return false;
+            }
+            return true;
         }
-        return true;
     }
 
     /** True when the overlay was attempted and could not be brought up. */
@@ -181,6 +193,8 @@ public final class HudOverlay {
         }
         excluded = true;
         failed = false;
+        lastError = "";
+        lastAffinityCheck = System.currentTimeMillis();
         return true;
     }
 
@@ -205,6 +219,9 @@ public final class HudOverlay {
         releaseSurface();
         shown = false;
         excluded = false;
+        failed = false;
+        lastError = "not created";
+        lastAffinityCheck = 0L;
         rectangles.clear();
     }
 
@@ -305,6 +322,10 @@ public final class HudOverlay {
                 try {
                     g.translate(x, y);
                     g.scale(textScale, textScale);
+                    if (hud.hasWidgetBackground(widget)) {
+                        g.setColor(new Color(0x80000000, true));
+                        g.fillRect(-3, -3, textWidth + 6, lines.size() * LINE_HEIGHT + 4);
+                    }
                     g.setColor(new Color(hud.getWidgetColor(widget), true));
                     int drawY = 0;
                     for (String raw : lines) {
@@ -627,6 +648,7 @@ public final class HudOverlay {
         if (hwnd == null) return;
         CaptureGuard.applyToHwnd(Pointer.nativeValue(hwnd), WDA_EXCLUDEFROMCAPTURE);
         excluded = CaptureGuard.readAffinity(Pointer.nativeValue(hwnd)) == WDA_EXCLUDEFROMCAPTURE;
+        lastAffinityCheck = System.currentTimeMillis();
         if (!excluded) {
             failed = true;
             lastError = "exclusion lost on the overlay window";

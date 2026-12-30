@@ -50,6 +50,8 @@ final class RuntimePatcher implements ClassFileTransformer {
     private final Map<String, Set<String>> verified = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> expected = new ConcurrentHashMap<>();
     private final Set<String> failed = ConcurrentHashMap.newKeySet();
+    /** Classes already woven at startup (hooks use mixin helpers other than the direct bridges). */
+    private final Set<String> startupWoven = ConcurrentHashMap.newKeySet();
 
     /** Verified callbacks, failures, missing sites and unloaded targets from one pass. */
     record PatchSummary(int verified, List<String> failed, List<String> missing, List<String> pending) {
@@ -98,6 +100,7 @@ final class RuntimePatcher implements ClassFileTransformer {
         transformer.verified.clear();
         transformer.expected.clear();
         transformer.failed.clear();
+        transformer.startupWoven.clear();
         Set<String> attempted = new LinkedHashSet<>();
         Set<String> loaded = new LinkedHashSet<>();
         Set<String> failures = new LinkedHashSet<>();
@@ -124,6 +127,10 @@ final class RuntimePatcher implements ClassFileTransformer {
         List<String> missing = new ArrayList<>();
         for (String name : attempted) {
             if (transformer.failed.contains(name)) continue;
+            // Startup-woven classes already carry their hooks through mixins that call
+            // other helpers (Velocity.apply, AntiMiss, BacktrackBuffer, ...); the
+            // missing direct-bridge calls are expected and must not fail the pass.
+            if (transformer.startupWoven.contains(name)) continue;
             Set<String> want = transformer.expected.getOrDefault(name, Set.of());
             Set<String> got = transformer.verified.getOrDefault(name, Set.of());
             if (want.isEmpty() && got.isEmpty()) {
@@ -154,6 +161,15 @@ final class RuntimePatcher implements ClassFileTransformer {
                 // Startup mixins already own this class, or its hook sites did not
                 // match; record the callbacks present in the bytes as-is.
                 record(name, bytes, bytes);
+                Set<String> startup = startupCallbacks(bytes);
+                if (!startup.isEmpty()) {
+                    startupWoven.add(name);
+                    // Startup-woven classes are verified hooks too; without this a
+                    // reattach to a mixin-injected client would report zero verified.
+                    if (verified.getOrDefault(name, Set.of()).isEmpty()) verified.put(name, startup);
+                } else {
+                    startupWoven.remove(name);
+                }
                 return null;
             }
             if (!HookLinkage.visible(loader, name, rewritten)) {
@@ -163,6 +179,7 @@ final class RuntimePatcher implements ClassFileTransformer {
             }
             failed.remove(name);
             record(name, bytes, rewritten);
+            startupWoven.remove(name);
             return rewritten;
         }
         catch (Throwable failure) {
@@ -195,6 +212,17 @@ final class RuntimePatcher implements ClassFileTransformer {
                         && (BRIDGE.equals(call.owner) || GAMEPLAY.equals(call.owner) || CONTAINER.equals(call.owner))
                         && allowed.contains(call.name)) found.add(call.name);
             }
+        }
+        return found;
+    }
+
+    /** Names of startup-woven handler methods (utilityclient$*) already in the class. */
+    private static Set<String> startupCallbacks(byte[] bytes) {
+        Set<String> found = new LinkedHashSet<>();
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        for (MethodNode method : node.methods) {
+            if (method.name != null && method.name.contains("utilityclient$")) found.add(method.name);
         }
         return found;
     }

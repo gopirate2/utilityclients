@@ -310,7 +310,9 @@ public class HudEditorScreen extends Screen {
         }
 
         double s = hud.getScale();
-        for (Hud.Widget widget : Hud.Widget.values()) {
+        Hud.Widget[] widgets = Hud.Widget.values();
+        for (int wi = widgets.length - 1; wi >= 0; wi--) {
+            Hud.Widget widget = widgets[wi];
             if (!hud.isWidgetEnabled(widget)) continue;
             int[] b = hud.getBounds(widget);
             if (b == null) continue;
@@ -350,16 +352,17 @@ public class HudEditorScreen extends Screen {
         if (dragWidget == null) return super.mouseDragged(event, dx, dy);
 
         double s = hud.getScale();
-        int newX = (int) ((event.x() - dragOffX) / s);
+        double rawX = event.x() - dragOffX;
         // The preview is shifted down by the toolbar; positions are stored in HUD
         // space, so remove the offset again before writing the position.
-        int newY = (int) ((event.y() - dragOffY - CANVAS_Y) / s);
-
+        double rawY = event.y() - dragOffY - CANVAS_Y;
         boolean shift = (event.modifiers() & org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT) != 0;
         if (grid && !shift) {
-            newX = Math.round(newX / (float) GRID) * GRID;
-            newY = Math.round(newY / (float) GRID) * GRID;
+            rawX = Math.round(rawX / (double) GRID) * GRID;
+            rawY = Math.round(rawY / (double) GRID) * GRID;
         }
+        int newX = (int) (rawX / s);
+        int newY = (int) (rawY / s);
 
         int[] b = hud.getBounds(dragWidget);
         int w = b == null ? 90 : b[2];

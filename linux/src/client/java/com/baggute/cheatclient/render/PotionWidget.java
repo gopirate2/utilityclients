@@ -79,7 +79,7 @@ public final class PotionWidget {
             g.item(stack, x, y - 4);
             String count = "x" + stack.getCount();
             g.text(mc.font, count, x + 20, y, 0xFFFFFFFF, true);
-            y += 12;
+            y += 18;
         }
         return y;
     }

@@ -73,6 +73,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.prefs.Preferences;
 import java.util.stream.Stream;
@@ -317,6 +318,8 @@ final class InjectorFrame extends JFrame {
     private final AtomicBoolean scanning = new AtomicBoolean();
     private final AtomicBoolean busy = new AtomicBoolean();
     private volatile int selectionToken;
+    /** Set on the EDT once the window starts closing; backlogged completions must go quiet. */
+    private volatile boolean closing;
 
     private JComponent headerBar;
     private WindowChrome windowChrome;
@@ -390,10 +393,25 @@ final class InjectorFrame extends JFrame {
 
             @Override
             public void windowClosed(WindowEvent event) {
+                closing = true;
                 releaseCapture();
                 savePrefs();
-                if (autoRefresh != null) autoRefresh.stop();
-                if (logServer != null) logServer.close();
+                if (autoRefresh != null) {
+                    autoRefresh.stop();
+                    // stop() halts future ticks; removing the listener also drops a tick
+                    // that was already queued on the EDT before the stop.
+                    for (java.awt.event.ActionListener listener : autoRefresh.getActionListeners()) {
+                        autoRefresh.removeActionListener(listener);
+                    }
+                }
+                if (logServer != null) {
+                    LogServer server = logServer;
+                    logServer = null;
+                    // LogServer.close() joins its reader threads; never block the EDT on it.
+                    Thread closer = new Thread(server::close, "injector-log-close");
+                    closer.setDaemon(true);
+                    closer.start();
+                }
                 worker.shutdownNow();
                 fetchWorker.shutdownNow();
             }
@@ -970,8 +988,9 @@ final class InjectorFrame extends JFrame {
                 OperationProgress.Session current = session;
                 OperationProgress.Event event = current == null ? null : current.accept(line);
                 SwingUtilities.invokeLater(() -> {
+                    if (isGone()) return;
                     if (event != null && session == current) {
-                        if (event.terminal()) operation.finish(event.ok(), event.message());
+                        if (event.terminal()) operationDone(event.ok(), event.message());
                         else operation.step(event.step(), event.message());
                     }
                     if (!line.startsWith("UC_STAGE ")) append(line);
@@ -985,42 +1004,50 @@ final class InjectorFrame extends JFrame {
 
     /** Refreshes the process list. Cheap to call; overlapping calls are dropped. */
     private void refreshTargets() {
-        if (busy.get()) return;
+        if (closing || busy.get()) return;
         if (!scanning.compareAndSet(false, true)) return;
 
         refresh.setEnabled(false);
         // Read on the EDT: a Swing field is not safe to touch from the worker, and
         // the user can browse for a new jar while the scan runs.
         String clientPath = jarField.getText();
-        worker.submit(() -> {
-            try {
-                String version = clientJarVersion(clientPath);
-                List<JvmScanner.Target> targets = JvmScanner.list();
-                List<AutoInjectController.Candidate> candidates = targets.stream().map(AutoInjectController.Candidate::observe).filter(java.util.Objects::nonNull).toList();
-                long minecraft = targets.stream().filter(JvmScanner.Target::isMinecraft).count();
-                long launchers = targets.stream().filter(JvmScanner.Target::isLauncher).count();
-                SwingUtilities.invokeLater(() -> {
-                    installRows(targets, version);
-                    counts.setText(targets.size() + " JAVA | " + minecraft + " MC");
-                    footerLeft.setText(targets.size() + " PROCESSES | "
-                            + minecraft + " MINECRAFT");
-                    if (minecraft == 0 && launchers > 0) {
-                        append("[*] a launcher is open but no game JVM is visible; press Play, "
-                                + "then refresh");
-                    }
-                    refresh.setEnabled(true);
-                    considerAutoInject(candidates);
-                });
-            } catch (RuntimeException failure) {
-                SwingUtilities.invokeLater(() -> {
-                    status.setText("attach api unavailable");
-                    append("[!] " + JvmScanner.describe(failure));
-                    refresh.setEnabled(true);
-                });
-            } finally {
-                scanning.set(false);
-            }
-        });
+        try {
+            worker.submit(() -> {
+                try {
+                    String version = clientJarVersion(clientPath);
+                    List<JvmScanner.Target> targets = JvmScanner.list();
+                    List<AutoInjectController.Candidate> candidates = targets.stream().map(AutoInjectController.Candidate::observe).filter(java.util.Objects::nonNull).toList();
+                    long minecraft = targets.stream().filter(JvmScanner.Target::isMinecraft).count();
+                    long launchers = targets.stream().filter(JvmScanner.Target::isLauncher).count();
+                    SwingUtilities.invokeLater(() -> {
+                        if (isGone()) return;
+                        installRows(targets, version);
+                        counts.setText(targets.size() + " JAVA | " + minecraft + " MC");
+                        footerLeft.setText(targets.size() + " PROCESSES | "
+                                + minecraft + " MINECRAFT");
+                        if (minecraft == 0 && launchers > 0) {
+                            append("[*] a launcher is open but no game JVM is visible; press Play, "
+                                    + "then refresh");
+                        }
+                        refresh.setEnabled(true);
+                        considerAutoInject(candidates);
+                    });
+                } catch (RuntimeException failure) {
+                    SwingUtilities.invokeLater(() -> {
+                        if (isGone()) return;
+                        status.setText("attach api unavailable");
+                        append("[!] " + JvmScanner.describe(failure));
+                        refresh.setEnabled(true);
+                    });
+                } finally {
+                    scanning.set(false);
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            // A timer tick already queued when the window closed lands after shutdown.
+            scanning.set(false);
+            if (!closing) refresh.setEnabled(true);
+        }
     }
 
     /** Publishes a fresh list, keeping the selected pid selected when it survived. */
@@ -1062,6 +1089,7 @@ final class InjectorFrame extends JFrame {
 
     /** Fills the right panel from the selected row. */
     private void selectProcess() {
+        if (closing) return;
         JvmScanner.Target target = selected();
         if (target == null) {
             clearSelection();
@@ -1078,7 +1106,7 @@ final class InjectorFrame extends JFrame {
                 ? ProcessInfo.UNKNOWN : "Minecraft " + version);
         gameDirValue.setValue(target.gameDirectory() == null || target.gameDirectory().isBlank()
                 ? ProcessInfo.UNKNOWN : target.gameDirectory());
-        uptimeValue.setValue(ProcessInfo.uptime(target.pid()));
+        uptimeValue.setValue("reading\u2026");
         jvmValue.setValue("reading\u2026");
         heapValue.setValue("reading\u2026");
 
@@ -1089,19 +1117,21 @@ final class InjectorFrame extends JFrame {
             try {
                 ProcessInfo.Snapshot snapshot = ProcessInfo.snapshot(target);
                 SwingUtilities.invokeLater(() -> {
-                    if (token != selectionToken) return;
+                    if (isGone() || token != selectionToken) return;
                     clientVersionValue.setValue(ProcessInfo.UNKNOWN.equals(snapshot.version())
                             ? ProcessInfo.UNKNOWN : "Minecraft " + snapshot.version());
                     jvmValue.setValue(snapshot.jvm());
+                    uptimeValue.setValue(snapshot.uptime());
                     heapValue.setValue(snapshot.heap());
                     gameDirValue.setValue(snapshot.gameDir());
                 });
             } catch (Throwable failure) {
                 String message = JvmScanner.describe(failure);
                 SwingUtilities.invokeLater(() -> {
-                    if (token != selectionToken) return;
+                    if (isGone() || token != selectionToken) return;
                     jvmValue.setValue(ProcessInfo.UNKNOWN);
                     heapValue.setValue(ProcessInfo.UNKNOWN);
+                    uptimeValue.setValue(ProcessInfo.UNKNOWN);
                     append("[!] process snapshot failed: " + message);
                 });
             }
@@ -1134,12 +1164,25 @@ final class InjectorFrame extends JFrame {
         }
     }
 
+    /** True once the window is closing or no longer displayable. */
+    private boolean isGone() {
+        return closing || !isDisplayable();
+    }
+
+    /**
+     * The one EDT finalizer for an operation: clears busy/session, finishes the
+     * progress panel and restores the controls. Terminal log events and worker
+     * completions both land here; the busy exchange makes a second call a no-op.
+     */
     private void operationDone(boolean ok, String message) {
-        busy.set(false);
+        if (!busy.getAndSet(false)) return;
         session = null;
+        if (isGone()) return;
         operation.finish(ok, message);
         inject.setEnabled(selected() != null);
         unload.setEnabled(selected() != null);
+        launchOptions.setEnabled(true);
+        startupMod.setEnabled(true);
         updateModButtons();
         if (!ok) {
             FailureRecovery.Advice advice = FailureRecovery.forMessage(message);
@@ -1155,7 +1198,7 @@ final class InjectorFrame extends JFrame {
     }
 
     private void attachTarget(JvmScanner.Target target, AutoInjectController.Candidate automatic) {
-        if (busy.get()) return;
+        if (closing || busy.get()) return;
         if (target == null) {
             operation.finish(false, "No process selected; pick a target first");
             return;
@@ -1271,12 +1314,11 @@ final class InjectorFrame extends JFrame {
             }
             Attempt outcome = attempt;
             SwingUtilities.invokeLater(() -> {
+                if (isGone()) return;
                 if (automatic != null) autoInject.completed(automatic, outcome.ok());
                 status.setText(outcome.message());
                 operationDone(outcome.ok(), outcome.message());
                 append((outcome.ok() ? "[+] " : "[!] ") + outcome.message());
-                inject.setEnabled(selected() != null);
-                launchOptions.setEnabled(true);
                 updateWatchLabel();
             });
         });
@@ -1302,19 +1344,27 @@ final class InjectorFrame extends JFrame {
         }
     }
     private void showLaunchOptions() {
-        if (busy.get()) return;
+        if (closing || busy.get()) return;
         LaunchOptionsDialog.show(this, launchSettings, value -> {
+            if (isGone()) return;
             try {
                 value.save(InstallPaths.root()); launchSettings = value; autoInject.reset();
                 autoRefresh.setDelay(value.scanIntervalMs); updateWatchLabel();
                 append("[+] Launch options saved; automatic attempts reset"); refreshTargets();
             } catch (java.io.IOException failure) { javax.swing.JOptionPane.showMessageDialog(this, failure.getMessage(), "Launch options", javax.swing.JOptionPane.ERROR_MESSAGE); }
-        }, operation -> worker.submit(() -> {
-            try { String result = WindowsIntegration.apply(operation); SwingUtilities.invokeLater(() -> append("[+] " + result)); }
-            catch (Exception failure) { SwingUtilities.invokeLater(() -> {
-                append("[!] " + failure.getMessage()); javax.swing.JOptionPane.showMessageDialog(this, failure.getMessage(), "Windows integration", javax.swing.JOptionPane.ERROR_MESSAGE);
-            }); }
-        }), () -> { autoInject.reset(); append("[+] Automatic attempts reset"); refreshTargets(); });
+        }, operation -> {
+            try {
+                worker.submit(() -> {
+                    try { String result = WindowsIntegration.apply(operation); SwingUtilities.invokeLater(() -> { if (!isGone()) append("[+] " + result); }); }
+                    catch (Exception failure) { SwingUtilities.invokeLater(() -> {
+                        if (isGone()) return;
+                        append("[!] " + failure.getMessage()); javax.swing.JOptionPane.showMessageDialog(this, failure.getMessage(), "Windows integration", javax.swing.JOptionPane.ERROR_MESSAGE);
+                    }); }
+                });
+            } catch (RejectedExecutionException rejected) {
+                // The window closed before the operation was queued.
+            }
+        }, () -> { if (isGone()) return; autoInject.reset(); append("[+] Automatic attempts reset"); refreshTargets(); });
     }
 
     /** One attach result, captured as a single value for the EDT update. */
@@ -1325,10 +1375,10 @@ final class InjectorFrame extends JFrame {
         try {
             String client = settings.get("mod");
             if (client != null && !client.isBlank() && !"unload".equals(settings.get("op"))) {
-                SwingUtilities.invokeLater(() -> operation.step(1, "Verifying client contents and SHA-256"));
+                SwingUtilities.invokeLater(() -> { if (!isGone()) operation.step(1, "Verifying client contents and SHA-256"); });
                 ClientIntegrity.Report verified = ClientIntegrity.verify(Path.of(client));
                 settings.put("clientSha256", verified.sha256());
-                SwingUtilities.invokeLater(() -> { append("[VERIFIED] " + verified.summary()); operation.step(2, "Connecting to PID " + target.pid()); });
+                SwingUtilities.invokeLater(() -> { if (isGone()) return; append("[VERIFIED] " + verified.summary()); operation.step(2, "Connecting to PID " + target.pid()); });
             }
             AgentAttacher.inject(target.pid(), jar, settings);
             OperationProgress.Session current = session;
@@ -1353,7 +1403,7 @@ final class InjectorFrame extends JFrame {
      * launch.
      */
     private void unloadSelected() {
-        if (busy.get()) return;
+        if (closing || busy.get()) return;
         JvmScanner.Target target = selected();
         if (target == null) return;
 
@@ -1383,10 +1433,10 @@ final class InjectorFrame extends JFrame {
         worker.submit(() -> {
             Attempt attempt = attach(target, jar, settings);
             SwingUtilities.invokeLater(() -> {
+                if (isGone()) return;
                 status.setText(attempt.message());
                 operationDone(attempt.ok(), attempt.message());
                 append((attempt.ok() ? "[+] " : "[!] ") + attempt.message());
-                unload.setEnabled(selected() != null);
             });
         });
     }
@@ -1424,21 +1474,44 @@ final class InjectorFrame extends JFrame {
         return fieldPath("Client JAR", clientField.getText());
     }
     private void installStartupMod(){
+        if (closing || busy.get()) return;
         Path client=selectedClient(),mods=modsFolder();
         if(client==null||mods==null){
             if(clientField.getText().isBlank()||modsField.getText().isBlank())
                 append("[!] Select the client JAR and your Fabric profile's mods folder");
             return;
         }
+        busy.set(true);
+        session = null;
         startupMod.setEnabled(false);
-        new javax.swing.SwingWorker<Path,Void>(){
-            @Override protected Path doInBackground()throws Exception{return StartupModInstaller.install(client,mods);}
-            @Override protected void done(){
-                startupMod.setEnabled(true);
-                try{append("[+] Installed "+get()+". Restart this Fabric profile to load Baritone and its mixins.");}
-                catch(Exception failure){append("[!] Fabric installation failed: "+failure.getMessage());}
-            }
-        }.execute();
+        updateModButtons();
+        operation.step(1, "Installing Fabric client and Baritone");
+        status.setText("installing Fabric client\u2026");
+        append("[*] installing client and Baritone into " + mods);
+        try {
+            worker.submit(() -> {
+                Path installed = null;
+                String failure = null;
+                try { installed = StartupModInstaller.install(client, mods); }
+                catch (Throwable error) { failure = JvmScanner.describe(error); }
+                Path outcomeInstalled = installed;
+                String outcomeFailure = failure;
+                SwingUtilities.invokeLater(() -> {
+                    if (isGone()) return;
+                    if (outcomeFailure == null) {
+                        append("[+] Installed " + outcomeInstalled + ". Restart this Fabric profile to load Baritone and its mixins.");
+                        operationDone(true, "Installed " + outcomeInstalled);
+                    } else {
+                        append("[!] Fabric installation failed: " + outcomeFailure);
+                        operationDone(false, "Fabric installation failed: " + outcomeFailure);
+                    }
+                });
+            });
+        } catch (RejectedExecutionException rejected) {
+            busy.set(false);
+            startupMod.setEnabled(true);
+            updateModButtons();
+        }
     }
 
     private void updateModButtons() {
@@ -1448,7 +1521,7 @@ final class InjectorFrame extends JFrame {
     }
 
     private void installIntoMod() {
-        if (busy.get()) return;
+        if (closing || busy.get()) return;
         Path host = selectedHost();
         Path client = selectedClient();
         if (host == null) {
@@ -1470,13 +1543,14 @@ final class InjectorFrame extends JFrame {
         worker.submit(() -> {
             ModMerger.Result result;
             try {
-                SwingUtilities.invokeLater(() -> operation.step(3, "Backing up and merging the selected mod"));
+                SwingUtilities.invokeLater(() -> { if (!isGone()) operation.step(3, "Backing up and merging the selected mod"); });
                 result = ModMerger.install(host, client);
             } catch (Throwable failure) {
                 result = new ModMerger.Result(false, "merge failed: " + JvmScanner.describe(failure));
             }
             ModMerger.Result outcome = result;
             SwingUtilities.invokeLater(() -> {
+                if (isGone()) return;
                 operationDone(outcome.ok(), outcome.ok() ? "Installed; restart the game to load the client" : outcome.message());
                 status.setText(outcome.message());
                 append((outcome.ok() ? "[+] " : "[!] ") + outcome.message());
@@ -1490,7 +1564,7 @@ final class InjectorFrame extends JFrame {
     }
 
     private void removeFromMod() {
-        if (busy.get()) return;
+        if (closing || busy.get()) return;
         Path host = selectedHost();
         if (host == null) return;
         busy.set(true);
@@ -1507,6 +1581,7 @@ final class InjectorFrame extends JFrame {
             }
             ModMerger.Result outcome = result;
             SwingUtilities.invokeLater(() -> {
+                if (isGone()) return;
                 operationDone(outcome.ok(), outcome.message());
                 status.setText(outcome.message());
                 append((outcome.ok() ? "[+] " : "[!] ") + outcome.message());
@@ -1558,7 +1633,7 @@ final class InjectorFrame extends JFrame {
      * a fetch is in flight is dropped, not queued.
      */
     private void fetchClient() {
-        if (busy.get()) return;
+        if (closing || busy.get()) return;
         if (!fetching.compareAndSet(false, true)) return;
         busy.set(true);
         session = null;
@@ -1587,12 +1662,13 @@ final class InjectorFrame extends JFrame {
             RemoteClient.Result result;
             try {
                 result = RemoteClient.fetch(repo, "", message ->
-                        SwingUtilities.invokeLater(() -> operation.step(message.startsWith("Looking") ? 2 : 3, message)));
+                        SwingUtilities.invokeLater(() -> { if (!isGone()) operation.step(message.startsWith("Looking") ? 2 : 3, message); }));
             } catch (Throwable failure) {
                 result = new RemoteClient.Result(null, "fetch failed: " + JvmScanner.describe(failure), false);
             }
             RemoteClient.Result outcome = result;
             SwingUtilities.invokeLater(() -> {
+                if (isGone()) return;
                 fetching.set(false);
                 repoJar.setEnabled(true);
                 operationDone(outcome.ok(), outcome.message());
@@ -1618,7 +1694,7 @@ final class InjectorFrame extends JFrame {
         });
     }
     private void checkStartupUpdates() {
-        if(!fetching.compareAndSet(false,true))return;
+        if(closing||!fetching.compareAndSet(false,true))return;
         String chosen=jarField.getText().trim();
         repoJar.setEnabled(false);
         append("[Update] Checking GitHub for the latest client...");
@@ -1629,6 +1705,7 @@ final class InjectorFrame extends JFrame {
             catch(Throwable failure) { result=new RemoteClient.UpdateCheck(false,false,"Update check failed: "+failure.getMessage(),""); }
             RemoteClient.UpdateCheck check=result;
             SwingUtilities.invokeLater(()->{
+                if(isGone())return;
                 fetching.set(false);repoJar.setEnabled(true);
                 append("[Update] "+check.message());
                 if(check.available()&&!check.current())repoJar.setText("UPDATE CLIENT");
@@ -1797,7 +1874,7 @@ final class InjectorFrame extends JFrame {
         ClientJar repo = ClientJar.describe(canonical);
         if (repo.digest().equals(chosen.digest())) return;
         String warning = "[!] this is not the fetched build; repo copy is " + repo.line();
-        SwingUtilities.invokeLater(() -> append(warning));
+        SwingUtilities.invokeLater(() -> { if (!isGone()) append(warning); });
     }
 
     private static String defaultClientJar() {
