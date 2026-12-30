@@ -191,6 +191,10 @@ follow-up work remains.
 | 181 | AutoPot abort restoreSlot result check rejected (void + internal queue) | Automation | Accepted |
 | 182 | RuntimePatcher: separate startup-woven count; handler names no longer satisfy runtime callback oracle; mixed-class missing check retained | Injector | Fixed |
 | 183 | AutoMine: holdAttack=false with attack held clears bookkeeping without stopDestroyBlock | Automation | Fixed |
+| 184 | AutoXbow: tracked-cart-only lookup + nearest cart; reset no-op when idle | Combat | Fixed |
+| 185 | AutoInstacart: isRail exact RAIL_ITEMS + priority scan + miss feedback + dead select removed | Combat | Fixed |
+| 186 | WebDrain: null-world restore+clear all fields, timeout cooldown; Velocity.scaleImpulse null guards | Combat | Fixed |
+| 187 | LogServer: capped lines, accept failure closes listener, socket leak on setup; CaptureHider excluded count + IsWindow pruning | Injector | Fixed |
 
 ## Verification
 

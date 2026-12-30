@@ -39,7 +39,11 @@ public final class WebDrain extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null || mc.gameMode == null) { oldSlot = -1; return; }
+        if (mc.player == null || mc.level == null || mc.gameMode == null) {
+            restore(mc);
+            pouredCell = null; confirmTicks = 0;
+            return;
+        }
         if (oldSlot >= 0 && (owner != mc.player
                 || mc.player.getInventory().getSelectedSlot() != ownedSlot)) {
             oldSlot = ownedSlot = -1; owner = null;
@@ -52,7 +56,10 @@ public final class WebDrain extends Module {
             if(!isInCobweb(mc)&&confirmTicks>=2){
                 if(mc.player.getMainHandItem().is(net.minecraft.world.item.Items.BUCKET)
                         &&mc.level.getFluidState(pouredCell).isSource()){
-                    if(!com.baggute.cheatclient.util.BucketActions.use(mc,pouredCell,true)&&confirmTicks<20)return;
+                    if(!com.baggute.cheatclient.util.BucketActions.use(mc,pouredCell,true)){
+                        if(confirmTicks<20)return;
+                        cooldown=delay.get();
+                    }
                 }
                 restore(mc);pouredCell=null;return;
             }

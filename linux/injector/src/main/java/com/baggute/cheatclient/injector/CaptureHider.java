@@ -243,9 +243,21 @@ public final class CaptureHider {
         };
 
         User32.INSTANCE.EnumWindows(callback, null);
+        pruneDestroyedMarked();
         excluded = count[0];
         lastError = count[0] > 0 ? "excluded" : (error[0] == null ? "no window yet" : error[0]);
         return count[0];
+    }
+
+    /** Drops handles Windows confirms are gone; hidden live windows stay tracked for release. */
+    private static void pruneDestroyedMarked() {
+        for (Pointer hwnd : MARKED.toArray(new Pointer[0])) {
+            try {
+                if (!User32.INSTANCE.IsWindow(hwnd)) MARKED.remove(hwnd);
+            } catch (Throwable ignored) {
+                // Keep entries whose validity could not be queried.
+            }
+        }
     }
 
     /**
@@ -279,7 +291,7 @@ public final class CaptureHider {
             }
             if (destroyed) MARKED.remove(hwnd);
         }
-        excluded = 0;
+        excluded = MARKED.size();
         lastError = !isWindows() ? "not windows"
                 : MARKED.isEmpty() ? "visible to capture"
                 : "release refused for " + MARKED.size() + " window(s)";

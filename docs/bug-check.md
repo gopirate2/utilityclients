@@ -1175,3 +1175,32 @@ gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r19e.log)
 ```
+
+## 26. Round-33/34 audit (crossbow targeting, instacart rails, WebDrain, LogServer/CaptureHider)
+
+- `AutoXbow`: `findCartById` returns only the tracked cart when `cartId >= 0` (null if gone)
+  instead of falling back to any nearby TNT minecart; `findCart` selects the candidate
+  nearest the rail centre; `reset()` is a no-op while `IDLE` (after pending-release retry),
+  stopping per-tick reset/Debug stage churn with a screen open.
+- `AutoInstacart`: hand checks use `isRail(stack)` against the full `RAIL_ITEMS` set;
+  `findRailSlot` iterates `RAIL_ITEMS` in priority order across all hotbar slots (plain rail
+  wins wherever it sits); the crosshair-miss path calls `abortMessage`; dead `select()` removed.
+- `WebDrain`: null-world branch restores the original slot when possible and clears
+  `oldSlot/ownedSlot/owner/pouredCell/confirmTicks`; exhausted pickup confirmation sets the
+  cooldown so it cannot immediately re-pour. `Velocity.scaleImpulse` null-guards base, result
+  and the scaled vector.
+- `LogServer`: reader caps lines at 64 KiB (excess discarded with a truncation marker);
+  non-shutdown `accept()` `IOException` closes the listener and marks the server closed;
+  the socket is closed when thread setup throws.
+- `CaptureHider`: `revealNow()` reports `excluded = MARKED.size()` so retained exclusions are
+  visible; `hideNow()` prunes destroyed handles with `IsWindow()` each pass.
+
+Verification after round 34:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r19f.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r19f.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r19f.log)
+```

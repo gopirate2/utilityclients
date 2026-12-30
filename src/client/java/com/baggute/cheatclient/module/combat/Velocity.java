@@ -73,7 +73,10 @@ public class Velocity extends Module {
 
     /** Keep existing movement and scale only an additive impulse. */
     public static Vec3 scaleImpulse(Vec3 base, Vec3 result, double horizontal, double vertical) {
-        return base.add(scale(result.subtract(base), horizontal, vertical));
+        if (base == null) return result == null ? Vec3.ZERO : result;
+        if (result == null) return base;
+        Vec3 scaled = scale(result.subtract(base), horizontal, vertical);
+        return scaled == null ? base : base.add(scaled);
     }
 
     /** Shared by Fabric and runtime hooks; settings take effect immediately. */

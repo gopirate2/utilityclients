@@ -11,6 +11,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -136,14 +137,14 @@ public final class AutoInstacart extends Module {
                 if (!com.baggute.cheatclient.util.Stealth.swapSlot(mc, railSlot)) return;
                 selectedSlot = mc.player.getInventory().getSelectedSlot();
                 swappedByUs = true;
-                if (!ModuleUtils.matches(mc.player.getMainHandItem(), ITEM_RAIL)) {
+                if (!isRail(mc.player.getMainHandItem())) {
                     abort(mc, "no rail in the selected slot after the swap");
                     return;
                 }
             } else {
                 // autoSwap off: the player feeds the stage by scrolling to the item.
                 // Wait for that instead of aborting on the first tick.
-                if (!ModuleUtils.matches(mc.player.getMainHandItem(), ITEM_RAIL)) return;
+                if (!isRail(mc.player.getMainHandItem())) return;
                 railSlot = mc.player.getInventory().getSelectedSlot();
                 selectedSlot = railSlot;
             }
@@ -152,7 +153,7 @@ public final class AutoInstacart extends Module {
         }
 
         if (stage == PLACE_RAIL) {
-            if (!ModuleUtils.matches(mc.player.getMainHandItem(), ITEM_RAIL)) {
+            if (!isRail(mc.player.getMainHandItem())) {
                 // The hand moved (screen, manual slot change). Redo the swap rather
                 // than clicking with whatever is held now.
                 stage = SWAP_RAIL;
@@ -262,7 +263,11 @@ public final class AutoInstacart extends Module {
         cartSlot = findCartSlot(mc);
         oldSlot = selectedSlot = mc.player.getInventory().getSelectedSlot();
         supportPos = crosshairBlock(mc);
-        if (supportPos == null) { reset(mc); return false; }
+        if (supportPos == null) {
+            abortMessage("crosshair is not on a block");
+            reset(mc);
+            return false;
+        }
         supportPos = supportPos.immutable();
         cycleTicks = 0;
         railPos = null;
@@ -291,17 +296,25 @@ public final class AutoInstacart extends Module {
     /**
      * First hotbar slot holding any rail, or -1.
      *
-     * <p>Scans slots 0-8 for the four block types a minecart accepts. Plain
-     * {@code rail} wins only by list order; a hotbar with nothing but powered rail
-     * still qualifies, which is what a player who crafts from gold expects.
+     * <p>Searches the four block types a minecart accepts in {@link #RAIL_ITEMS}
+     * order, each across all nine hotbar slots, so plain {@code rail} wins
+     * wherever it sits; a hotbar with nothing but powered rail still qualifies,
+     * which is what a player who crafts from gold expects.
      */
     private static int findRailSlot(Minecraft mc) {
-        return ModuleUtils.findHotbarItem(mc, stack -> {
-            for (Item rail : RAIL_ITEMS) {
-                if (stack.getItem() == rail) return true;
-            }
-            return false;
-        });
+        for (Item rail : RAIL_ITEMS) {
+            int slot = ModuleUtils.findHotbarItem(mc, stack -> stack.getItem() == rail);
+            if (slot >= 0) return slot;
+        }
+        return -1;
+    }
+
+    /** True when the stack is one of the four rails a minecart can ride. */
+    private static boolean isRail(ItemStack stack) {
+        for (Item rail : RAIL_ITEMS) {
+            if (stack.getItem() == rail) return true;
+        }
+        return false;
     }
 
     /** First hotbar slot holding a TNT minecart, or -1. */
@@ -316,19 +329,6 @@ public final class AutoInstacart extends Module {
             return hit.getBlockPos();
         }
         return null;
-    }
-
-    /**
-     * Swaps to {@code slot} and confirms the hand now holds the item.
-     *
-     * <p>With {@code autoSwap} off the swap is skipped, so this is also the check
-     * that the player is holding the right item themselves.
-     */
-    private boolean select(Minecraft mc, int slot, String name) {
-        if (slot < 0 || slot >= 9) return false;
-        if (autoSwap.get()) ModuleUtils.select(mc, slot);
-        else if (mc.player.getInventory().getSelectedSlot() != slot) return false;
-        return ModuleUtils.matches(mc.player.getMainHandItem(), name);
     }
 
     // ---- state and lifecycle ----

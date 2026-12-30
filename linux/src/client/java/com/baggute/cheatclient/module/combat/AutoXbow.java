@@ -649,23 +649,30 @@ public final class AutoXbow extends Module {
     // ---- cart and blocks ----
 
     private Entity findCartById(Minecraft mc) {
-        if (cartId >= 0 && mc.level != null) {
-            Entity entity = mc.level.getEntity(cartId);
-            if (entity != null && isTntMinecart(entity)) return entity;
-        }
-        return findCart(mc);
+        if (cartId < 0 || mc.level == null) return null;
+        Entity entity = mc.level.getEntity(cartId);
+        if (entity == null || !isTntMinecart(entity)) return null;
+        return entity;
     }
 
     private Entity findCart(Minecraft mc) {
         if (railPos == null || mc.level == null) return null;
-        Vec3 center = Vec3.atCenterOf(railPos).add(0.0, 0.5, 0.0);
+        Vec3 railCenter = Vec3.atCenterOf(railPos);
+        Vec3 center = railCenter.add(0.0, 0.5, 0.0);
         AABB volume = new AABB(
                 center.x - 1.5, center.y - 1.5, center.z - 1.5,
                 center.x + 1.5, center.y + 1.5, center.z + 1.5);
+        Entity nearest = null;
+        double nearestDistSqr = Double.MAX_VALUE;
         for (Entity entity : mc.level.getEntities((Entity) null, volume)) {
-            if (isTntMinecart(entity) && !existingCarts.contains(entity.getId())) return entity;
+            if (!isTntMinecart(entity) || existingCarts.contains(entity.getId())) continue;
+            double distSqr = entity.position().distanceToSqr(railCenter);
+            if (distSqr < nearestDistSqr) {
+                nearest = entity;
+                nearestDistSqr = distSqr;
+            }
         }
-        return null;
+        return nearest;
     }
 
     private boolean isTntMinecart(Entity entity) {
@@ -757,6 +764,8 @@ public final class AutoXbow extends Module {
         if (!chargingCrossbow && pendingRelease && Stealth.canInteract(mc)) {
             retryPendingRelease(mc);
         }
+        // IDLE holds no cycle state; only the deferred release above still needs servicing.
+        if (state == State.IDLE) return;
         if (chargingCrossbow) {
             if (owner == mc.player && mc.player != null && mc.gameMode != null
                     && mc.player.isUsingItem()) {

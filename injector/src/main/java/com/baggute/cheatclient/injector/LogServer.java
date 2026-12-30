@@ -25,6 +25,8 @@ import java.util.function.Consumer;
 public final class LogServer implements Closeable {
 
     public static final String HOST = "127.0.0.1";
+    private static final int MAX_LINE_CHARS = 64 * 1024;
+    private static final String TRUNCATED_SUFFIX = "... [truncated]";
 
     private final ServerSocket socket;
     private final Consumer<String> sink;
@@ -46,13 +48,18 @@ public final class LogServer implements Closeable {
 
     public static LogServer start(Consumer<String> sink) throws IOException {
         ServerSocket socket = new ServerSocket(0, 8, InetAddress.getByName(HOST));
-        LogServer server = new LogServer(socket, sink);
+        try {
+            LogServer server = new LogServer(socket, sink);
 
-        Thread acceptor = new Thread(server::acceptLoop, "injector-log-accept");
-        server.acceptor = acceptor;
-        acceptor.setDaemon(true);
-        acceptor.start();
-        return server;
+            Thread acceptor = new Thread(server::acceptLoop, "injector-log-accept");
+            server.acceptor = acceptor;
+            acceptor.setDaemon(true);
+            acceptor.start();
+            return server;
+        } catch (RuntimeException | Error failure) {
+            try { socket.close(); } catch (IOException ignored) { }
+            throw failure;
+        }
     }
 
     public int port() {
@@ -65,7 +72,14 @@ public final class LogServer implements Closeable {
             try {
                 client = socket.accept();
             } catch (IOException failure) {
-                if (!closed) deliver("[!] log channel: " + JvmScanner.describe(failure));
+                try {
+                    if (!closed) deliver("[!] log channel: " + JvmScanner.describe(failure));
+                } finally {
+                    synchronized (lifecycle) {
+                        closed = true;
+                        try { socket.close(); } catch (IOException ignored) { }
+                    }
+                }
                 return;
             }
 
@@ -88,7 +102,7 @@ public final class LogServer implements Closeable {
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
             String line;
-            while ((line = reader.readLine()) != null) {
+            while ((line = readLineLimited(reader)) != null) {
                 if (isNoise(line)) continue;
                 deliver(line);
             }
@@ -98,6 +112,36 @@ public final class LogServer implements Closeable {
         } finally {
             clients.remove(client);
         }
+    }
+
+    private static String readLineLimited(BufferedReader reader) throws IOException {
+        StringBuilder line = new StringBuilder(128);
+        boolean sawChar = false;
+        boolean truncated = false;
+        while (true) {
+            int next = reader.read();
+            if (next == -1) {
+                if (!sawChar) return null;
+                break;
+            }
+            char ch = (char) next;
+            if (ch == '\n' || ch == '\r') {
+                if (ch == '\r') {
+                    reader.mark(1);
+                    int following = reader.read();
+                    if (following != '\n' && following != -1) reader.reset();
+                }
+                break;
+            }
+            sawChar = true;
+            if (line.length() < MAX_LINE_CHARS - TRUNCATED_SUFFIX.length()) {
+                line.append(ch);
+            } else {
+                truncated = true;
+            }
+        }
+        if (truncated) line.append(TRUNCATED_SUFFIX);
+        return line.toString();
     }
 
     /**
