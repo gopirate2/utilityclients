@@ -189,6 +189,8 @@ follow-up work remains.
 | 179 | AutoWalk stolen-key restore on onlyForward off; AutoMine arbiter-gated stop + holdAttack=false lets vanilla mine | Automation | Fixed |
 | 180 | RuntimePatcher startupWoven tracking restored for reattach verification | Injector | Fixed |
 | 181 | AutoPot abort restoreSlot result check rejected (void + internal queue) | Automation | Accepted |
+| 182 | RuntimePatcher: separate startup-woven count; handler names no longer satisfy runtime callback oracle; mixed-class missing check retained | Injector | Fixed |
+| 183 | AutoMine: holdAttack=false with attack held clears bookkeeping without stopDestroyBlock | Automation | Fixed |
 
 ## Verification
 

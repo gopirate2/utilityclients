@@ -1153,3 +1153,25 @@ gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r19d.log)
 ```
+
+## 25. Round-31 verification follow-ups
+
+- `RuntimePatcher.PatchSummary` now carries a separate `startup` count. Startup-woven
+  `utilityclient$` handler names are no longer placed into the runtime `verified` map (they
+  are not direct bridge callbacks), and `complete()` accepts `verified > 0 || startup > 0`
+  with no failures/missing. A startup-woven class is skipped by the missing-hook check only
+  when it has no direct runtime callbacks (`startupWoven && got.isEmpty()`); mixed classes
+  still compare their runtime callbacks against the expected set.
+- `AutoMine` with `holdAttack=false` and attack held now only clears its module bookkeeping
+  without sending `stopDestroyBlock`, so switching modes no longer cancels vanilla's
+  in-progress break; releasing the attack key still aborts through the arbiter.
+
+Verification after round 31:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r19e.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r19e.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r19e.log)
+```
