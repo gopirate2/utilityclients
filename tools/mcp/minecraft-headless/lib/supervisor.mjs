@@ -113,14 +113,20 @@ export class Supervisor {
   launch(options = {}) {
     if (this.launchPromise) return this.launchPromise;
     this.launchPromise = this.launchOnce(options).catch(async (failure) => {
-      await this.stop();
+      // Refusing a second launch must not tear down the healthy client that is
+      // already running: only stop a child spawned by this attempt.
+      if (failure?.code !== 'UC_ALREADY_RUNNING') await this.stop();
       throw failure;
     }).finally(() => { this.launchPromise = null; });
     return this.launchPromise;
   }
 
   async launchOnce({ timeoutMs = 420_000 } = {}) {
-    if (this.child) throw new Error('client already running');
+    if (this.child) {
+      const running = new Error('client already running');
+      running.code = 'UC_ALREADY_RUNNING';
+      throw running;
+    }
 
     this.port = this.port ?? (await freePort());
     this.prepareOptions();
@@ -160,15 +166,24 @@ export class Supervisor {
     this.exitCode = undefined;
     this.startedAt = Date.now();
 
-    const capture = (bucket) => (chunk) => {
-      const text = chunk.toString();
-      bucket.push(text);
-      if (bucket.length > 4000) bucket.shift();
-      try {
-        appendFileSync(this.logPath, text, 'utf8');
-      } catch {
-        // The launch log is a convenience; the audit reads /log from the client.
-      }
+    const MAX_LOG_BYTES = 64 * 1024;
+    const capture = (bucket) => {
+      let bytes = 0;
+      return (chunk) => {
+        const text = chunk.toString();
+        bucket.push(text);
+        bytes += Buffer.byteLength(text);
+        // Bound retained output by bytes rather than chunk count: a few large
+        // pipe chunks could otherwise hold hundreds of megabytes per stream.
+        while (bucket.length > 0 && bytes > MAX_LOG_BYTES) {
+          bytes -= Buffer.byteLength(bucket.shift());
+        }
+        try {
+          appendFileSync(this.logPath, text, 'utf8');
+        } catch {
+          // The launch log is a convenience; the audit reads /log from the client.
+        }
+      };
     };
     this.child.stdout?.on('data', capture(this.stdout));
     this.child.stderr?.on('data', capture(this.stderr));
@@ -228,9 +243,13 @@ export class Supervisor {
     this.child = null;
     this.bridge = null;
     if (!child?.pid) return;
+    let killError = null;
     if (IS_WINDOWS) {
       if (child.exitCode === null)
-        await new Promise((done) => execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], () => done()));
+        await new Promise((done) => execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], (error) => {
+          if (error) killError = error;
+          done();
+        }));
     } else {
       const groupAlive = () => {
         try { process.kill(-child.pid, 0); return true; } catch { return false; }
@@ -242,5 +261,7 @@ export class Supervisor {
     }
     if (child.exitCode === null)
       await Promise.race([new Promise((done) => child.once('exit', done)), sleep(3000)]);
+    if (killError && child.exitCode === null)
+      throw new Error('could not confirm client termination: ' + killError.message);
   }
 }

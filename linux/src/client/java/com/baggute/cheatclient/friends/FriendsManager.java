@@ -14,6 +14,10 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -49,6 +53,9 @@ public final class FriendsManager {
     public static final int FRIEND_COLOR = 0xFF3DFF7A;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    private static final int MAX_ENTRIES = 4096;
+    private static final long MAX_FILE_BYTES = 4L * 1024 * 1024;
 
     private static final Set<UUID> UUIDS = new LinkedHashSet<>();
     private static final Set<String> NAMES = new LinkedHashSet<>();
@@ -128,11 +135,20 @@ public final class FriendsManager {
         UUID parsed = parseUuid(input);
         String name = parsed != null ? nameOf(parsed) : input;
         UUID resolved = parsed != null ? parsed : resolveUuid(input);
+        String nameKey = name != null && !name.isBlank() ? key(name) : null;
 
-        if (resolved != null && name != null && !name.isBlank()) ASSOCIATIONS.put(key(name), resolved);
-        boolean changed = false;
-        if (resolved != null && UUIDS.add(resolved)) changed = true;
-        if (name != null && !name.isBlank() && NAMES.add(key(name))) changed = true;
+        boolean newUuid = resolved != null && !UUIDS.contains(resolved);
+        boolean newName = nameKey != null && !NAMES.contains(nameKey);
+        boolean newAssociation = resolved != null && nameKey != null && !resolved.equals(ASSOCIATIONS.get(nameKey));
+        if ((newUuid && UUIDS.size() >= MAX_ENTRIES)
+                || (newName && NAMES.size() >= MAX_ENTRIES)
+                || (newAssociation && !ASSOCIATIONS.containsKey(nameKey) && ASSOCIATIONS.size() >= MAX_ENTRIES)) {
+            return false;
+        }
+        if (newAssociation) ASSOCIATIONS.put(nameKey, resolved);
+        boolean changed = newAssociation;
+        if (newUuid) changed |= UUIDS.add(resolved);
+        if (newName) changed |= NAMES.add(nameKey);
         // Report failure when disk persistence failed: the caller must not claim a
         // friend was added while friends.json still holds the previous list.
         if (!changed) return false;
@@ -162,7 +178,7 @@ public final class FriendsManager {
             if (resolved != null && resolved.equals(id)) changed |= NAMES.remove(name);
         }
         UUID removed = resolved;
-        ASSOCIATIONS.entrySet().removeIf(e -> e.getKey().equals(key(input))
+        changed |= ASSOCIATIONS.entrySet().removeIf(e -> e.getKey().equals(key(input))
                 || (removed != null && removed.equals(e.getValue())));
         if (!changed) return false;
         if (save()) return true;
@@ -177,10 +193,14 @@ public final class FriendsManager {
     }
 
     public static synchronized void clear() {
+        Set<UUID> oldUuids = new LinkedHashSet<>(UUIDS);
+        Set<String> oldNames = new LinkedHashSet<>(NAMES);
+        Map<String, UUID> oldAssociations = new LinkedHashMap<>(ASSOCIATIONS);
         UUIDS.clear();
         NAMES.clear();
         ASSOCIATIONS.clear();
-        save();
+        if (save()) return;
+        restore(oldUuids, oldNames, oldAssociations);
     }
 
     // ---- persistence ----
@@ -189,11 +209,22 @@ public final class FriendsManager {
         return Storage.file("friends.json");
     }
 
+    private static String readBounded(Path path) throws IOException {
+        try (InputStream input = Files.newInputStream(path)) {
+            byte[] bytes = input.readNBytes((int) MAX_FILE_BYTES + 1);
+            if (bytes.length > MAX_FILE_BYTES) throw new IOException("friends.json exceeds " + MAX_FILE_BYTES + " bytes");
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString();
+        }
+    }
+
     public static synchronized void load() {
         Path path = file();
         if (!Files.exists(path)) return;
         try {
-            JsonElement parsed = JsonParser.parseString(Files.readString(path));
+            JsonElement parsed = JsonParser.parseString(readBounded(path));
             if (!parsed.isJsonObject()) throw new IllegalArgumentException("friends root is not an object");
             fromJson(parsed.getAsJsonObject());
         } catch (Exception exception) {
@@ -232,10 +263,16 @@ public final class FriendsManager {
 
     public static void validateJson(JsonObject root) {
         if (root == null) return;
+        // An entirely empty object is the canonical "no friends" snapshot used by
+        // profile comparisons; a partially populated object must still carry both
+        // required arrays so a truncated document cannot silently clear the lists.
+        if (!root.has("uuids") && !root.has("names") && !root.has("associations")) return;
         for (String key : new String[]{"uuids", "names"}) {
-            if (!root.has(key)) continue;
+            if (!root.has(key)) throw new IllegalArgumentException("Missing " + key);
             if (!root.get(key).isJsonArray()) throw new IllegalArgumentException(key + " must be an array");
-            for (JsonElement element : root.getAsJsonArray(key)) {
+            JsonArray array = root.getAsJsonArray(key);
+            if (array.size() > MAX_ENTRIES) throw new IllegalArgumentException(key + " exceeds " + MAX_ENTRIES + " entries");
+            for (JsonElement element : array) {
                 if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString())
                     throw new IllegalArgumentException(key + " entries must be strings");
                 if (key.equals("uuids") && parseUuid(element.getAsString()) == null)
@@ -244,7 +281,10 @@ public final class FriendsManager {
         }
         if (root.has("associations")) {
             if (!root.get("associations").isJsonObject()) throw new IllegalArgumentException("associations must be an object");
-            for (var entry : root.getAsJsonObject("associations").entrySet()) {
+            JsonObject associations = root.getAsJsonObject("associations");
+            if (associations.size() > MAX_ENTRIES)
+                throw new IllegalArgumentException("associations exceeds " + MAX_ENTRIES + " entries");
+            for (var entry : associations.entrySet()) {
                 if (!entry.getValue().isJsonPrimitive() || !entry.getValue().getAsJsonPrimitive().isString()
                         || parseUuid(entry.getValue().getAsString()) == null)
                     throw new IllegalArgumentException("Invalid friend association");
@@ -253,6 +293,7 @@ public final class FriendsManager {
     }
 
     public static synchronized void fromJson(JsonObject root) {
+        if (root == null) throw new IllegalArgumentException("friends root is missing");
         validateJson(root);
         java.util.Set<UUID> nextUuids = new java.util.HashSet<>();
         java.util.Set<String> nextNames = new java.util.HashSet<>();
@@ -273,6 +314,8 @@ public final class FriendsManager {
                 }
             }
         }
+        if (nextUuids.size() > MAX_ENTRIES || nextNames.size() > MAX_ENTRIES || nextAssociations.size() > MAX_ENTRIES)
+            throw new IllegalArgumentException("friends snapshot exceeds " + MAX_ENTRIES + " entries per collection");
         UUIDS.clear(); UUIDS.addAll(nextUuids);
         NAMES.clear(); NAMES.addAll(nextNames);
         ASSOCIATIONS.clear(); ASSOCIATIONS.putAll(nextAssociations);

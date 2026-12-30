@@ -113,8 +113,7 @@ public class AutoJumpReset extends Module {
 
     private boolean hasKnockback(Minecraft mc) {
         Vec3 velocity = mc.player.getDeltaMovement();
-        return velocity.lengthSqr() > 0.0025 || Math.hypot(velocity.x, velocity.z) > 0.05
-                || velocity.y > 0.08;
+        return Math.hypot(velocity.x, velocity.z) > 0.05 || velocity.y > 0.08;
     }
 
     private void pressJump(Minecraft mc) {

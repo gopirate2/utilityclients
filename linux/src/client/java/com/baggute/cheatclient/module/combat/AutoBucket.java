@@ -41,7 +41,7 @@ public final class AutoBucket extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null || mc.gameMode == null) { oldSlot = -1; return; }
+        if (mc.player == null || mc.level == null || mc.gameMode == null) { restore(mc); cooldown = 0; return; }
         if (mc.gui.screen() != null || mc.isPaused()) return;
         if (oldSlot >= 0 && (owner != mc.player
                 || mc.player.getInventory().getSelectedSlot() != ownedSlot)) {
@@ -71,7 +71,7 @@ public final class AutoBucket extends Module {
         if (slot < 0) { restore(mc); return; }
 
         if (!isEmptyBucket(mc.player.getMainHandItem())) {
-            if (!autoSwap.get()) return;
+            if (!autoSwap.get()) { restore(mc); return; }
             int previous = mc.player.getInventory().getSelectedSlot();
             if (!com.baggute.cheatclient.util.Stealth.swapSlot(mc, slot)) return;
             if (oldSlot < 0) oldSlot = previous;

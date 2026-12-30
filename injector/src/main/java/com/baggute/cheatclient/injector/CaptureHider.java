@@ -244,8 +244,8 @@ public final class CaptureHider {
 
         User32.INSTANCE.EnumWindows(callback, null);
         pruneDestroyedMarked();
-        excluded = count[0];
-        lastError = count[0] > 0 ? "excluded" : (error[0] == null ? "no window yet" : error[0]);
+        excluded = MARKED.size();
+        lastError = excluded > 0 ? "excluded" : (error[0] == null ? "no window yet" : error[0]);
         return count[0];
     }
 

@@ -1204,3 +1204,38 @@ gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESS
 gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
                                                                 -> BUILD SUCCESSFUL (linux-r19f.log)
 ```
+
+## 27. Round-35 audit (friends integrity, combat state, MCP harness, LogServer/CaptureHider follow-ups)
+
+- `FriendsManager`: `clear()` snapshots all collections and restores them when `save()` fails;
+  `remove()` counts association-only removal as a change so it is saved/rolled back together;
+  entry caps (4096) and a 4 MiB bounded strict-UTF-8 read guard loading; `validateJson`
+  requires both `uuids` and `names` arrays for any non-empty friends object (an entirely empty
+  `{}` remains the canonical empty snapshot used by profile comparison); `fromJson(null)`
+  throws before touching live state.
+- `ClientIntegrity`: nested-jar dependency validation resolves the zip entry and rejects
+  missing or directory entries (a directory such as `META-INF/jars/` can no longer pass).
+- `AutoBucket`: turning `autoSwap` off restores the saved slot and clears ownership; the
+  null-context branch also restores and resets cooldown. `AutoJumpReset.hasKnockback` now uses
+  `hypot(vx,vz) > 0.05 || vy > 0.08` instead of treating every downward-speed sample > 0.05 as
+  knockback. `Velocity.scaleImpulse` treats a null base as `Vec3.ZERO` so percentages still apply.
+- `LogServer` uses a per-connection `skipLF` flag instead of blocking on a peek after a bare
+  CR (lines deliver immediately, matching `BufferedReader.readLine`); `CaptureHider` derives
+  `excluded` and `lastError` from `MARKED` after pruning so hidden marked windows are counted.
+- MCP harness: `Supervisor.launch` no longer stops a healthy running client when re-entry
+  throws (`UC_ALREADY_RUNNING` code skipped by the cleanup catch); `taskkill` errors are
+  surfaced when the child is still alive afterwards; log buckets are bounded by 64 KiB of
+  bytes rather than chunk count; `Bridge` reads response bodies through a streamed 8 MiB cap;
+  port validation covers 1..65535 and raw IPv6 hosts are bracketed.
+
+Verification after round 35:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r19g.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p injector compileJava regressionCheck                 -> BUILD SUCCESSFUL (injector-r19g.log)
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r19g.log)
+node --test tools/mcp/minecraft-headless/test/bridge.test.mjs   -> 3 pass (after bridge/supervisor changes)
+node --test tools/mcp/minecraft-headless/lib/repair.test.mjs    -> 1 pass
+```

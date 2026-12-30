@@ -7,6 +7,38 @@
 // "answer with ok:false".
 
 const DEFAULT_HOST = '127.0.0.1';
+/** Cap for response bodies: the bridge only ever returns small JSON documents. */
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+async function readTextCapped(response, limit) {
+  const declared = Number(response.headers.get('content-length') ?? NaN);
+  if (Number.isFinite(declared) && declared > limit) {
+    throw new Error(`response exceeds ${limit} bytes`);
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > limit) throw new Error(`response exceeds ${limit} bytes`);
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        throw new Error(`response exceeds ${limit} bytes`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* stream already released */ }
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 export class BridgeError extends Error {
   constructor(message, { status = 0, body = null } = {}) {
@@ -23,12 +55,13 @@ export class Bridge {
    * @param {string} host loopback address; the bridge only ever binds loopback
    */
   constructor(port, host = DEFAULT_HOST) {
-    if (!Number.isInteger(port) || port <= 0) {
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
       throw new BridgeError(`invalid bridge port: ${port}`);
     }
     this.port = port;
     this.host = host;
-    this.base = `http://${host}:${port}`;
+    const hostPart = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    this.base = `http://${hostPart}:${port}`;
   }
 
   async #request(method, path, { timeoutMs = 15_000, signal } = {}) {
@@ -44,7 +77,7 @@ export class Bridge {
         signal: controller.signal,
         headers: { accept: 'application/json' },
       });
-      text = await response.text();
+      text = await readTextCapped(response, MAX_RESPONSE_BYTES);
     } catch (failure) {
       throw new BridgeError(`${method} ${path} failed: ${failure?.message ?? failure}`);
     } finally {

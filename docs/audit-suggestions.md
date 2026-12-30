@@ -195,6 +195,12 @@ follow-up work remains.
 | 185 | AutoInstacart: isRail exact RAIL_ITEMS + priority scan + miss feedback + dead select removed | Combat | Fixed |
 | 186 | WebDrain: null-world restore+clear all fields, timeout cooldown; Velocity.scaleImpulse null guards | Combat | Fixed |
 | 187 | LogServer: capped lines, accept failure closes listener, socket leak on setup; CaptureHider excluded count + IsWindow pruning | Injector | Fixed |
+| 188 | FriendsManager: clear/remove rollback, 4096/4MiB caps, required uuids/names (empty {} still canonical empty snapshot) | Config/Friends | Fixed |
+| 189 | ClientIntegrity nested-jar validation rejects missing/directory entries | Injector | Fixed |
+| 190 | AutoBucket autoSwap-off/null-context restore; AutoJumpReset knockback threshold; Velocity null-base scaling | Combat | Fixed |
+| 191 | LogServer skipLF CR delivery; CaptureHider excluded from MARKED after prune | Injector | Fixed |
+| 192 | MCP supervisor launch re-entry, taskkill error reporting, 64KiB log byte budget; bridge 8MiB response cap, port/IPv6 validation | Tooling | Fixed |
+| 193 | Velocity.scaleImpulse currently has no call sites (public helper retained with null guards) | Combat | Accepted |
 
 ## Verification
 

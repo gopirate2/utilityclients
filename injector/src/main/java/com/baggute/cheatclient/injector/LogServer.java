@@ -101,8 +101,9 @@ public final class LogServer implements Closeable {
             connection.setTcpNoDelay(true);
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
+            boolean[] skipLF = {false};
             String line;
-            while ((line = readLineLimited(reader)) != null) {
+            while ((line = readLineLimited(reader, skipLF)) != null) {
                 if (isNoise(line)) continue;
                 deliver(line);
             }
@@ -114,7 +115,7 @@ public final class LogServer implements Closeable {
         }
     }
 
-    private static String readLineLimited(BufferedReader reader) throws IOException {
+    private static String readLineLimited(BufferedReader reader, boolean[] skipLF) throws IOException {
         StringBuilder line = new StringBuilder(128);
         boolean sawChar = false;
         boolean truncated = false;
@@ -125,12 +126,13 @@ public final class LogServer implements Closeable {
                 break;
             }
             char ch = (char) next;
+            if (skipLF[0]) {
+                skipLF[0] = false;
+                if (ch == '\n') continue;
+            }
             if (ch == '\n' || ch == '\r') {
-                if (ch == '\r') {
-                    reader.mark(1);
-                    int following = reader.read();
-                    if (following != '\n' && following != -1) reader.reset();
-                }
+                // Return at CR like BufferedReader.readLine; the next call skips a following LF.
+                if (ch == '\r') skipLF[0] = true;
                 break;
             }
             sawChar = true;

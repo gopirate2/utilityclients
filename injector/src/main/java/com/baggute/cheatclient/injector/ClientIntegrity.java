@@ -86,7 +86,9 @@ public final class ClientIntegrity {
             if (root.has("accessWidener")) read(zip, string(root, "accessWidener"), 1024 * 1024);
             if (root.has("jars")) for (JsonElement nested : root.getAsJsonArray("jars")) {
                 String name = string(nested.getAsJsonObject(), "file");
-                if (!names.contains(name)) throw new IOException("Client integrity: missing nested dependency " + name);
+                ZipEntry nestedEntry = zip.getEntry(name);
+                if (nestedEntry == null || nestedEntry.isDirectory())
+                    throw new IOException("Client integrity: missing nested dependency " + name);
             }
             if (Files.size(path) != size || !sha256(path).equals(digest)) throw new IOException("Client integrity: JAR changed during verification");
             return new Report(version, digest, size, names.size(), !expected.isEmpty());
