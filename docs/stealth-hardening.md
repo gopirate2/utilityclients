@@ -290,7 +290,7 @@ section as the current state where the two disagree:
   waits for manual selection when `autoSwap=false`; `AutoBucket` refuses
   occluded sources; `WaterWalk` uses a velocity nudge instead of position/
   on-ground spoofing; `MouseTweaks` right-drag uses real `QUICK_CRAFT` phases.
-- **Docs.** `docs/bug-check.md` is the current fix/residual list. The §7 sweeps
+- **Docs.** The §7 sweeps
   are historical: the staged aim makes `Stealth` itself construct a server-only
   `Rot` packet, and `AimPipeline` remains the only class that writes the local
   camera rotation.

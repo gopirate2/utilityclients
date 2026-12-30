@@ -38,3 +38,8 @@ hs_err_*.log
 replay_*.log
 *.hprof
 *.jfr
+
+# local logs and generated test output
+logs/
+*.log
+*.log.gz

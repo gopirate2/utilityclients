@@ -39,6 +39,12 @@ replay_*.log
 *.hprof
 *.jfr
 
+# local logs and generated test output
+logs/
+linux/logs/
+*.log
+*.log.gz
+
 # archives and packaged builds
 *.zip
 *.jar
