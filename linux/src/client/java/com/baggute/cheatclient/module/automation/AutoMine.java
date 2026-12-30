@@ -77,7 +77,10 @@ public final class AutoMine extends Module {
                 abort(mc);
                 return;
             }
-            if (target != null) abort(mc);
+            // Vanilla owns the break while attack is held: drop our bookkeeping without
+            // sending stopDestroyBlock (that would cancel vanilla's current progress).
+            target = null;
+            pendingAbort = false;
             return;
         }
 

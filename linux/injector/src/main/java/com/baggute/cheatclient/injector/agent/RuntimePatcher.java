@@ -53,17 +53,19 @@ final class RuntimePatcher implements ClassFileTransformer {
     /** Classes already woven at startup (hooks use mixin helpers other than the direct bridges). */
     private final Set<String> startupWoven = ConcurrentHashMap.newKeySet();
 
-    /** Verified callbacks, failures, missing sites and unloaded targets from one pass. */
-    record PatchSummary(int verified, List<String> failed, List<String> missing, List<String> pending) {
+    /** Verified runtime callbacks, startup-woven classes, failures, missing sites and unloaded targets. */
+    record PatchSummary(int verified, int startup, List<String> failed, List<String> missing, List<String> pending) {
         boolean complete() {
             // pending targets are informational: a synthetic/partial fixture or a class that
             // loads later in startup has no hook sites yet, but must not turn a working
-            // install into FAILED. A pass with zero verified callbacks is still incomplete.
-            return verified > 0 && failed.isEmpty() && missing.isEmpty();
+            // install into FAILED. Startup-woven classes carry real hooks through mixins,
+            // counted separately from runtime bridge callbacks.
+            return (verified > 0 || startup > 0) && failed.isEmpty() && missing.isEmpty();
         }
 
         String describe() {
             StringBuilder text = new StringBuilder(verified + " runtime callback(s) verified");
+            if (startup > 0) text.append("; ").append(startup).append(" startup-woven class(es)");
             if (!failed.isEmpty()) text.append("; failed: ").append(failed);
             if (!missing.isEmpty()) text.append("; missing: ").append(missing);
             if (!pending.isEmpty()) text.append("; pending: ").append(pending);
@@ -74,7 +76,7 @@ final class RuntimePatcher implements ClassFileTransformer {
     static synchronized PatchSummary patch(Instrumentation inst) {
         if (!inst.isRetransformClassesSupported()) {
             Relay.log("runtime", "this JVM does not support runtime hooks");
-            return new PatchSummary(0, List.of("JVM does not support retransformation"), List.of(), List.of());
+            return new PatchSummary(0, 0, List.of("JVM does not support retransformation"), List.of(), List.of());
         }
         ClassLoader gameLoader = null;
         boolean found = false;
@@ -85,11 +87,11 @@ final class RuntimePatcher implements ClassFileTransformer {
         }
         if (!found) {
             Relay.log("runtime", "runtime hooks not installed: Minecraft is not loaded");
-            return new PatchSummary(0, List.of("net.minecraft.client.Minecraft not loaded"), List.of(), List.of());
+            return new PatchSummary(0, 0, List.of("net.minecraft.client.Minecraft not loaded"), List.of(), List.of());
         }
         if (!HookLinkage.ready(gameLoader)) {
             Relay.log("runtime", "runtime hooks not installed: hook linkage preflight failed");
-            return new PatchSummary(0, List.of("hook linkage preflight failed"), List.of(), List.of());
+            return new PatchSummary(0, 0, List.of("hook linkage preflight failed"), List.of(), List.of());
         }
         RuntimePatcher transformer = ACTIVE.get(inst);
         if (transformer == null) {
@@ -127,12 +129,13 @@ final class RuntimePatcher implements ClassFileTransformer {
         List<String> missing = new ArrayList<>();
         for (String name : attempted) {
             if (transformer.failed.contains(name)) continue;
-            // Startup-woven classes already carry their hooks through mixins that call
-            // other helpers (Velocity.apply, AntiMiss, BacktrackBuffer, ...); the
-            // missing direct-bridge calls are expected and must not fail the pass.
-            if (transformer.startupWoven.contains(name)) continue;
             Set<String> want = transformer.expected.getOrDefault(name, Set.of());
             Set<String> got = transformer.verified.getOrDefault(name, Set.of());
+            if (transformer.startupWoven.contains(name) && got.isEmpty()) {
+                // Purely startup-woven: mixin helpers (Velocity.apply, AntiMiss,
+                // BacktrackBuffer, ...) own these hooks; no runtime bridge expected.
+                continue;
+            }
             if (want.isEmpty() && got.isEmpty()) {
                 missing.add(name.replace('/', '.') + " (no hook sites found)");
                 continue;
@@ -146,8 +149,8 @@ final class RuntimePatcher implements ClassFileTransformer {
             if (!loaded.contains(name)) pending.add(name.replace('/', '.') + " (not loaded)");
         }
         int verifiedCount = transformer.verified.values().stream().mapToInt(Set::size).sum();
-        PatchSummary summary = new PatchSummary(verifiedCount, List.copyOf(failures),
-                List.copyOf(missing), List.copyOf(pending));
+        PatchSummary summary = new PatchSummary(verifiedCount, transformer.startupWoven.size(),
+                List.copyOf(failures), List.copyOf(missing), List.copyOf(pending));
         Relay.log("runtime", summary.describe());
         return summary;
     }
@@ -164,9 +167,8 @@ final class RuntimePatcher implements ClassFileTransformer {
                 Set<String> startup = startupCallbacks(bytes);
                 if (!startup.isEmpty()) {
                     startupWoven.add(name);
-                    // Startup-woven classes are verified hooks too; without this a
-                    // reattach to a mixin-injected client would report zero verified.
-                    if (verified.getOrDefault(name, Set.of()).isEmpty()) verified.put(name, startup);
+                    // Counted separately from runtime bridge callbacks (see PatchSummary):
+                    // handler names are not runtime callbacks and must not satisfy that oracle.
                 } else {
                     startupWoven.remove(name);
                 }
