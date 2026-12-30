@@ -12,6 +12,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -30,6 +31,8 @@ public final class AutoBucket extends Module {
     private int cooldown;
     private int oldSlot = -1;
     private int ownedSlot = -1;
+    private BlockPos pendingSource;
+    private BlockState pendingState;
     private net.minecraft.client.player.LocalPlayer owner;
 
     public AutoBucket() {
@@ -41,7 +44,12 @@ public final class AutoBucket extends Module {
     @Override
     public void onTick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null || mc.gameMode == null) { restore(mc); cooldown = 0; return; }
+        if (mc.player == null || mc.level == null || mc.gameMode == null) {
+            restore(mc); cooldown = 0; pendingSource = null; pendingState = null; return;
+        }
+        if (!mc.player.isAlive() || mc.player.isSpectator()) {
+            restore(mc); pendingSource = null; pendingState = null; return;
+        }
         if (mc.gui.screen() != null || mc.isPaused()) return;
         if (oldSlot >= 0 && (owner != mc.player
                 || mc.player.getInventory().getSelectedSlot() != ownedSlot)) {
@@ -49,6 +57,15 @@ public final class AutoBucket extends Module {
             return;
         }
         if (cooldown > 0) cooldown--;
+
+        // One use per source: the client still shows the old water until the
+        // server's block update arrives, so do not re-aim or re-use it before
+        // then. Every retry before that update is another use packet.
+        if (pendingSource != null) {
+            if (mc.level.getBlockState(pendingSource).equals(pendingState)) return;
+            pendingSource = null;
+            pendingState = null;
+        }
 
         var opponent = ModuleUtils.nearestPlayer(mc, 6.0);
         BlockPos water = opponent == null || opponent == mc.player
@@ -95,8 +112,16 @@ public final class AutoBucket extends Module {
             com.baggute.cheatclient.module.combat.AimPipeline.steer(mc, yaw, pitch, 19.0f, 2.0f, 0.0f);
             return;
         }
-        var result = com.baggute.cheatclient.util.Stealth.useItemDirected(mc, InteractionHand.MAIN_HAND, yaw, pitch);
-        if (result != null && result.consumesAction()) cooldown = delay.get();
+        // useItemDirected refuses before any use packet when the interaction phase
+        // is closed, so that is not an attempt to back off or track.
+        if (!com.baggute.cheatclient.util.Stealth.canInteract(mc)) return;
+        BlockState stateBeforeUse = mc.level.getBlockState(water);
+        com.baggute.cheatclient.util.Stealth.useItemDirected(mc, InteractionHand.MAIN_HAND, yaw, pitch);
+        // A non-consuming result can still have put a use packet on the wire.
+        // Always back off and wait for the client block state to change.
+        cooldown = delay.get();
+        pendingSource = water;
+        pendingState = stateBeforeUse;
     }
 
     private void restore(Minecraft mc) {
@@ -152,5 +177,7 @@ public final class AutoBucket extends Module {
     protected void onDisable() {
         restore(Minecraft.getInstance());
         cooldown = 0;
+        pendingSource = null;
+        pendingState = null;
     }
 }

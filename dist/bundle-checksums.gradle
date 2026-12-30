@@ -31,12 +31,16 @@ tasks.register('bundleChecksums') {
 tasks.named('bundle') {
     dependsOn tasks.named('bundleChecksums')
     from(bundleManifest)
+    def sidecar = archiveFile.map { file -> new File(file.asFile.parentFile, file.asFile.name + '.sha256') }
+    outputs.file(sidecar)
     doLast {
         File output = archiveFile.get().asFile
         new File(output.parentFile, output.name + '.sha256').text = hash(output) + '  ' + output.name + '\n'
     }
 }
 tasks.named('releaseZip') {
+    def sidecar = archiveFile.map { file -> new File(file.asFile.parentFile, file.asFile.name + '.sha256') }
+    outputs.file(sidecar)
     doLast {
         File output = archiveFile.get().asFile
         new File(output.parentFile, output.name + '.sha256').text = hash(output) + '  ' + output.name + '\n'

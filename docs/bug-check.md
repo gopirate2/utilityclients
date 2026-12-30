@@ -1239,3 +1239,38 @@ gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
 node --test tools/mcp/minecraft-headless/test/bridge.test.mjs   -> 3 pass (after bridge/supervisor changes)
 node --test tools/mcp/minecraft-headless/lib/repair.test.mjs    -> 1 pass
 ```
+
+## 28. Round-36 audit (install artifacts, Zoom, AutoJumpReset, AutoBucket)
+
+- `dist/install-artifacts.py`: a 256 MiB `MAX_JAR_SIZE` cap is enforced before the
+  manifest-less directory and top-level-`fabric.mod.json` ZIP branches return, and
+  `read_artifact` reads through `read_jar()` (stat + read at most cap+1); Windows takes a real
+  non-blocking lock on `.setup.lock` with `msvcrt.locking`; directory validation walks the
+  bundle without following symlinks, rejects symlinks and compares the present file set
+  (minus `SHA256SUMS`) against the expected set exactly like archive mode.
+- `dist/bundle-checksums.gradle`: the `.sha256` sidecar is declared as a task output for
+  `bundle` and `releaseZip`, so a missing/stale sidecar makes the task out-of-date and reruns
+  `doLast`.
+- `Zoom`: `sensitivity()` returns the derived factor unclamped (the mouse hook computes the
+  vanilla rotation factor from it, so proportional scaling holds at low slider values);
+  `notchLimit()` computes the notch count that actually reaches `minFov` from the last
+  observed FOV; `onScroll` returns true only when notches changed or the module is still zoomed.
+- `AutoJumpReset`: a `PhysicalInput.down` read failure now keeps the key state intact and
+  retains synthetic ownership for a retry; `PhysicalInput.focused` is guarded and fails safe;
+  knockback is detected from the velocity delta across the damage tick (horizontal impulse
+  > 0.15 or upward impulse > 0.25 with resulting `y > 0.2`), which still satisfies the
+  existing `ActivationChecks` case.
+- `AutoBucket`: every use attempt after the interaction gate snapshots the target block
+  position/state, always applies the cooldown, and holds off until the client block state at
+  that position changes; dead/spectator players restore the saved slot and clear pending
+  state before touching screens or slots.
+
+Verification after round 36:
+
+```
+gradlew compileClientJava compileRegressionJava regressionCheck  -> BUILD SUCCESSFUL (regression-r19h.log)
+gradlew jar                                                     -> BUILD SUCCESSFUL
+gradlew -p linux compileClientJava compileRegressionJava regressionCheck jar
+                                                                -> BUILD SUCCESSFUL (linux-r19h.log)
+python -m py_compile dist/install-artifacts.py                  -> OK
+```

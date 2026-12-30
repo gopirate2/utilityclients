@@ -201,6 +201,11 @@ follow-up work remains.
 | 191 | LogServer skipLF CR delivery; CaptureHider excluded from MARKED after prune | Injector | Fixed |
 | 192 | MCP supervisor launch re-entry, taskkill error reporting, 64KiB log byte budget; bridge 8MiB response cap, port/IPv6 validation | Tooling | Fixed |
 | 193 | Velocity.scaleImpulse currently has no call sites (public helper retained with null guards) | Combat | Accepted |
+| 194 | install-artifacts: 256MiB cap before full reads, Windows msvcrt lock, directory exact member-set/symlink rejection | Tooling | Fixed |
+| 195 | bundle-checksums.gradle: .sha256 sidecar declared as task output | Tooling | Fixed |
+| 196 | Zoom: unclamped sensitivity factor, computed notchLimit to reach minFov, scroll return on change/zoomed | Player | Fixed |
+| 197 | AutoJumpReset: read-failure preserves key, guarded focused(), cross-tick knockback impulse thresholds | Combat | Fixed |
+| 198 | AutoBucket: unconditional cooldown + target-state tracking; dead/spectator restore guard | Combat | Fixed |
 
 ## Verification
 

@@ -11,6 +11,9 @@ import tempfile
 import zipfile
 
 
+MAX_JAR_SIZE = 256 * 1024 * 1024
+
+
 def checksums(text):
     entries = {}
     for line in text.splitlines():
@@ -34,6 +37,9 @@ def verify_bundle(artifact):
             members = list(artifact.iterdir())
             if ({path.name for path in members} == {'cheatclient.jar', 'injector.jar'}
                     and all(path.is_file() and not path.is_symlink() for path in members)):
+                for path in members:
+                    if path.stat().st_size > MAX_JAR_SIZE:
+                        raise ValueError('JAR exceeds 256 MiB limit')
                 return
             raise ValueError('Bundle SHA256SUMS is missing; use a complete verified release')
         expected = checksums(manifest.read_text(encoding='utf-8'))
@@ -52,9 +58,28 @@ def verify_bundle(artifact):
         for required in ('cheatclient.jar', 'injector.jar', 'install.sh', 'install-artifacts.py', 'java-runtime.py', 'README.md'):
             if required not in expected:
                 raise ValueError('Bundle checksum missing: ' + required)
+        present = set()
+        for directory, dirnames, filenames in os.walk(artifact, followlinks=False):
+            base = Path(directory)
+            for name in dirnames:
+                if (base / name).is_symlink():
+                    raise ValueError('Invalid bundle member: ' + (base / name).relative_to(artifact).as_posix())
+            for name in filenames:
+                path = base / name
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError('Invalid bundle member: ' + path.relative_to(artifact).as_posix())
+                present.add(path.relative_to(artifact).as_posix())
+        present.discard('SHA256SUMS')
+        if present != set(expected):
+            raise ValueError('Bundle checksum members do not match directory')
     else:
         with zipfile.ZipFile(artifact) as archive:
             if 'fabric.mod.json' in archive.namelist():
+                if artifact.stat().st_size > MAX_JAR_SIZE:
+                    raise ValueError('JAR exceeds 256 MiB limit')
+                entries = archive.infolist()
+                if len(entries) > 60000 or sum(item.file_size for item in entries) > 512 * 1024 * 1024:
+                    raise ValueError('Invalid or oversized JAR archive')
                 return
             entries = archive.infolist()
             if len(entries) > 25000 or sum(item.file_size for item in entries) > 512 * 1024 * 1024:
@@ -92,21 +117,31 @@ def validate(data, injector=False):
                     raise ValueError('Client helper bytecode missing or invalid: ' + helper)
 
 
+def read_jar(path):
+    if path.stat().st_size > MAX_JAR_SIZE:
+        raise ValueError('JAR exceeds 256 MiB limit')
+    with path.open('rb') as stream:
+        data = stream.read(MAX_JAR_SIZE + 1)
+    if len(data) > MAX_JAR_SIZE:
+        raise ValueError('JAR exceeds 256 MiB limit')
+    return data
+
+
 def read_artifact(artifact):
     verify_bundle(artifact)
     if artifact.is_dir():
-        jars = {name: (artifact / name).read_bytes() for name in ('cheatclient.jar', 'injector.jar')}
+        jars = {name: read_jar(artifact / name) for name in ('cheatclient.jar', 'injector.jar')}
     else:
         with zipfile.ZipFile(artifact) as bundle:
             if 'fabric.mod.json' in bundle.namelist():
-                jars = {'cheatclient.jar': artifact.read_bytes()}
+                jars = {'cheatclient.jar': read_jar(artifact)}
             else:
                 jars = {}
                 for name in ('cheatclient.jar', 'injector.jar'):
                     entries = [entry for entry in bundle.infolist() if not entry.is_dir() and entry.filename.rsplit('/', 1)[-1] == name]
                     if len(entries) != 1:
                         raise ValueError('Bundle requires exactly one ' + name)
-                    if entries[0].file_size > 256 * 1024 * 1024:
+                    if entries[0].file_size > MAX_JAR_SIZE:
                         raise ValueError('JAR exceeds 256 MiB limit')
                     jars[name] = bundle.read(entries[0])
     for name, data in jars.items():
@@ -205,7 +240,15 @@ def main():
     elif args.command == 'install':
         args.root.mkdir(parents=True, exist_ok=True)
         with (args.root / '.setup.lock').open('a+b') as lock:
-            if os.name != 'nt':
+            if os.name == 'nt':
+                import msvcrt
+                lock.seek(0, os.SEEK_END)
+                if lock.tell() == 0:
+                    lock.write(b'\0')
+                    lock.flush()
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             print('injector=yes' if install(args.artifact, args.root, args.mods_dir, args.launcher, args.java) else 'injector=no')

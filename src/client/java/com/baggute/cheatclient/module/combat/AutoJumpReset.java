@@ -25,6 +25,7 @@ public class AutoJumpReset extends Module {
     private final Random rng = new Random();
 
     private double lastHealth = -1.0;
+    private Vec3 lastVelocity = Vec3.ZERO;
     private int pendingJumpTicks = 0;
     private int holdRemainingTicks = 0;
     private boolean syntheticJump;
@@ -63,6 +64,7 @@ public class AutoJumpReset extends Module {
             releaseJump(mc);
             owner = null;
             lastHealth = -1.0;
+            lastVelocity = Vec3.ZERO;
             pendingJumpTicks = 0;
             return;
         }
@@ -72,6 +74,7 @@ public class AutoJumpReset extends Module {
             releaseJump(mc);
             owner = mc.player;
             lastHealth = mc.player.getHealth() + mc.player.getAbsorptionAmount();
+            lastVelocity = mc.player.getDeltaMovement();
             pendingJumpTicks = 0;
             return;
         }
@@ -79,9 +82,10 @@ public class AutoJumpReset extends Module {
         // Count the press down across whole ticks: the key has to still be down
         // when the input pass reads it, so the release happens one tick after the
         // last held tick, not on the first.
-        if (mc.gui.screen() != null || mc.isPaused() || !com.baggute.cheatclient.util.PhysicalInput.focused(mc) || !mc.player.isAlive() || mc.player.isSleeping()) {
+        if (mc.gui.screen() != null || mc.isPaused() || !focused(mc) || !mc.player.isAlive() || mc.player.isSleeping()) {
             releaseJump(mc); pendingJumpTicks = 0;
             lastHealth = mc.player.getHealth() + mc.player.getAbsorptionAmount();
+            lastVelocity = mc.player.getDeltaMovement();
             return;
         }
         if (syntheticJump && --holdRemainingTicks <= 0) releaseJump(mc);
@@ -91,19 +95,23 @@ public class AutoJumpReset extends Module {
         }
 
         double health = mc.player.getHealth() + mc.player.getAbsorptionAmount();
+        Vec3 velocity = mc.player.getDeltaMovement();
         if (lastHealth < 0.0) {
             lastHealth = health;
+            lastVelocity = velocity;
             return;
         }
 
         double lost = lastHealth - health;
         lastHealth = health;
+        Vec3 previousVelocity = lastVelocity;
+        lastVelocity = velocity;
 
         if (mc.gui.screen() != null || mc.isPaused()) return;
         if (lost <= 0.0 || lost < minDamage.get()) return;
         if (onlyOnGround.get() && !mc.player.onGround()) return;
         if (!mc.player.isAlive() || mc.player.isSleeping()) return;
-        if (requireKnockback.get() && !hasKnockback(mc)) return;
+        if (requireKnockback.get() && !hasKnockback(previousVelocity, velocity)) return;
         if (chance.get() < 100.0 && rng.nextDouble() * 100.0 >= chance.get()) return;
         if (pendingJumpTicks > 0 || syntheticJump) return;
 
@@ -111,9 +119,23 @@ public class AutoJumpReset extends Module {
         if (pendingJumpTicks == 0) pressJump(mc);
     }
 
-    private boolean hasKnockback(Minecraft mc) {
-        Vec3 velocity = mc.player.getDeltaMovement();
-        return Math.hypot(velocity.x, velocity.z) > 0.05 || velocity.y > 0.08;
+    /** True when the hit added a knockback-sized impulse over the previous tick's velocity. */
+    private boolean hasKnockback(Vec3 before, Vec3 after) {
+        // Absolute speed also matches ordinary walking, sprinting and an in-progress
+        // jump. Compare against the previous sample instead: steady motion has almost
+        // no delta, while a hit replaces part of the velocity and adds the impulse.
+        double horizontalImpulse = Math.hypot(after.x - before.x, after.z - before.z);
+        double verticalImpulse = after.y - before.y;
+        return horizontalImpulse > 0.15 || (verticalImpulse > 0.25 && after.y > 0.2);
+    }
+
+    private static boolean focused(Minecraft mc) {
+        try {
+            return com.baggute.cheatclient.util.PhysicalInput.focused(mc);
+        } catch (RuntimeException unreadable) {
+            // Focus could not be read: fail safe into the release/reset branch.
+            return false;
+        }
     }
 
     private void pressJump(Minecraft mc) {
@@ -131,11 +153,22 @@ public class AutoJumpReset extends Module {
 
     private void releaseJump(Minecraft mc) {
         // Only undo our own synthetic hold; a real held jump key must survive.
-        if (syntheticJump && mc != null && mc.options != null) {
-            boolean physicallyDown = false;
-            try { physicallyDown = com.baggute.cheatclient.util.PhysicalInput.down(mc, mc.options.keyJump); }
-            catch (Throwable unreadable) { /* no window/handle: treat as not held */ }
-            if (!physicallyDown) mc.options.keyJump.setDown(false);
+        if (!syntheticJump) { holdRemainingTicks = 0; return; }
+        if (mc != null && mc.options != null) {
+            if (mc.getWindow() == null) {
+                // No window means there is no physical key state to preserve.
+                mc.options.keyJump.setDown(false);
+            } else {
+                boolean physicallyDown;
+                try {
+                    physicallyDown = com.baggute.cheatclient.util.PhysicalInput.down(mc, mc.options.keyJump);
+                } catch (RuntimeException unreadable) {
+                    // Unreadable, so a real held key cannot be ruled out: leave the
+                    // key as-is and stay owner so the release is retried next tick.
+                    return;
+                }
+                if (!physicallyDown) mc.options.keyJump.setDown(false);
+            }
         }
         syntheticJump = false;
         holdRemainingTicks = 0;
